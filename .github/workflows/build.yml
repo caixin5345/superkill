@@ -16,7 +16,7 @@ jobs:
       APP_GROUP: group.cc.replace.superkill
       BUNDLE_ID: cc.replace.superkill
       # 想改桌面显示名，只改这一行即可
-      APP_NAME: 小飞龙
+      APP_NAME: 割韭菜最终版本
     steps:
       - name: 写入源码与工程文件
         run: |
@@ -675,54 +675,94 @@ jobs:
 
           - (NSString *)simulateSupervision {
               [self log:@"===== 模拟监管（测试）====="];
-              NSDictionary *conn = hd_connect();
-              [self log:@"连接 VoiceShortcuts：ok=%@", conn[@"ok"] ?: @NO];
+              @try {
+                  NSDictionary *conn = hd_connect();
+                  [self log:@"连接 VoiceShortcuts：ok=%@", conn[@"ok"] ?: @NO];
 
-              if (![self acquire:kCfgRoot]) {
-                  [self log:@"✗ 未能取得 ConfigurationProfiles 的写权限，无法写入"];
-                  return @"失败：未取得监管目录写权限";
-              }
+                  [self log:@"步骤 1/4：申请 ConfigurationProfiles 写权限…"];
+                  if (![self acquire:kCfgRoot]) {
+                      [self log:@"✗ 未能取得 ConfigurationProfiles 的写权限，无法写入"];
+                      return @"失败：未取得监管目录写权限";
+                  }
+                  [self log:@"步骤 1/4：✓ 写权限已就绪"];
 
-              NSString *path = [kCfgRoot stringByAppendingPathComponent:@"CloudConfigurationDetails.plist"];
-              NSMutableDictionary *ccd = [NSMutableDictionary dictionary];
-              NSData *existingData = [NSData dataWithContentsOfFile:path];
-              if (existingData) {
-                  id plist = [NSPropertyListSerialization propertyListWithData:existingData
-                                                                       options:NSPropertyListMutableContainersAndLeaves
-                                                                        format:NULL
-                                                                         error:NULL];
-                  if ([plist isKindOfClass:[NSDictionary class]]) ccd = [plist mutableCopy];
-              }
+                  NSString *path = [kCfgRoot stringByAppendingPathComponent:@"CloudConfigurationDetails.plist"];
+                  NSMutableDictionary *ccd = [NSMutableDictionary dictionary];
+                  NSData *existingData = [NSData dataWithContentsOfFile:path];
+                  [self log:@"步骤 2/4：现有文件 %@", existingData ? [NSString stringWithFormat:@"%lu 字节", (unsigned long)existingData.length] : @"不存在"];
+                  if (existingData.length) {
+                      id plist = nil;
+                      @try {
+                          plist = [NSPropertyListSerialization propertyListWithData:existingData
+                                                                            options:NSPropertyListMutableContainersAndLeaves
+                                                                             format:NULL
+                                                                              error:NULL];
+                      } @catch (NSException *e) {
+                          [self log:@"  解析旧文件异常：%@", e.reason ?: @""];
+                      }
+                      if ([plist isKindOfClass:[NSDictionary class]]) {
+                          ccd = [plist mutableCopy];
+                      } else if (plist) {
+                          [self log:@"  旧内容不是字典，忽略"];
+                      }
+                  }
 
-              ccd[@"IsSupervised"] = @YES;
-              ccd[@"IsMandatory"] = @YES;
-              ccd[@"IsMDMUnremovable"] = @1;
-              ccd[@"IsMultiUser"] = @NO;
-              ccd[@"ConfigurationWasApplied"] = @YES;
-              ccd[@"OrganizationName"] = @"Test Organization";
-              ccd[@"OrganizationEmail"] = @"admin@test.local";
-              ccd[@"ConfigurationURL"] = @"https://mdm.invalid/profile";
-              ccd[@"LastModifiedTime"] = [NSDate date];
+                  ccd[@"IsSupervised"] = @YES;
+                  ccd[@"IsMandatory"] = @YES;
+                  ccd[@"IsMDMUnremovable"] = @1;
+                  ccd[@"IsMultiUser"] = @NO;
+                  ccd[@"ConfigurationWasApplied"] = @YES;
+                  ccd[@"OrganizationName"] = @"Test Organization";
+                  ccd[@"OrganizationEmail"] = @"admin@test.local";
+                  ccd[@"ConfigurationURL"] = @"https://mdm.invalid/profile";
+                  ccd[@"LastModifiedTime"] = [NSDate date];
 
-              NSData *out = [NSPropertyListSerialization dataWithPropertyList:ccd
+                  [self log:@"步骤 3/4：序列化并写入…"];
+                  BOOL valid = [NSPropertyListSerialization propertyList:ccd isValidForFormat:NSPropertyListXMLFormat_v1_0];
+                  [self log:@"  内容合法性：%@（%lu 个键）", valid ? @"通过" : @"不通过（含非 plist 类型）", (unsigned long)ccd.count];
+                  NSData *out = nil;
+                  @try {
+                      out = [NSPropertyListSerialization dataWithPropertyList:ccd
                                                                        format:NSPropertyListXMLFormat_v1_0
                                                                       options:0
                                                                         error:NULL];
-              BOOL ok = out && [out writeToFile:path atomically:YES];
-              [self log:@"%@ CloudConfigurationDetails.plist（IsSupervised=true）", ok ? @"✓ 已写入" : @"✗ 写入失败"];
-              if (!ok) {
-                  return @"写入失败";
-              }
+                  } @catch (NSException *e) {
+                      [self log:@"  序列化异常：%@", e.reason ?: @""];
+                  }
+                  if (!out.length) {
+                      [self log:@"✗ 序列化失败"];
+                      return @"序列化失败";
+                  }
 
-              NSData *verifyData = [NSData dataWithContentsOfFile:path];
-              NSDictionary *verify = verifyData
-                  ? [NSPropertyListSerialization propertyListWithData:verifyData options:0 format:NULL error:NULL]
-                  : nil;
-              BOOL supervised = [verify isKindOfClass:[NSDictionary class]] && [verify[@"IsSupervised"] boolValue];
-              [self log:supervised ? @"✓ 读回校验：IsSupervised = true，重启后生效"
-                                   : @"✗ 读回校验失败：IsSupervised 不是 true"];
-              return supervised ? @"已写入监管标记，请重启设备；设置首页应出现“此 iPhone 受监管”"
-                                : @"读回校验失败";
+                  // 先写到 App 自己的临时目录，再整份覆盖目标文件（不用原子写，避开在受保护目录里创建临时文件）
+                  NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"sk_cloudconfiguration.plist"];
+                  [out writeToFile:tmp atomically:YES];
+                  NSData *blob = [NSData dataWithContentsOfFile:tmp] ?: out;
+                  NSError *writeError = nil;
+                  BOOL ok = [blob writeToFile:path options:0 error:&writeError];
+                  [self log:@"%@ CloudConfigurationDetails.plist（IsSupervised=true）%@", ok ? @"✓ 已写入" : @"✗ 写入失败",
+                   ok ? @"" : [NSString stringWithFormat:@"：%@", writeError.localizedDescription ?: @"未知错误"]];
+                  if (!ok) {
+                      return @"写入失败";
+                  }
+
+                  [self log:@"步骤 4/4：读回校验…"];
+                  NSData *verifyData = [NSData dataWithContentsOfFile:path];
+                  id verify = nil;
+                  @try {
+                      verify = verifyData ? [NSPropertyListSerialization propertyListWithData:verifyData options:0 format:NULL error:NULL] : nil;
+                  } @catch (NSException *e) {
+                      [self log:@"  读回解析异常：%@", e.reason ?: @""];
+                  }
+                  BOOL supervised = [verify isKindOfClass:[NSDictionary class]] && [verify[@"IsSupervised"] boolValue];
+                  [self log:supervised ? @"✓ 读回校验：IsSupervised = true，重启后生效"
+                                       : @"✗ 读回校验失败：IsSupervised 不是 true"];
+                  return supervised ? @"已写入监管标记，请重启设备；设置首页应出现“此 iPhone 受监管”"
+                                    : @"读回校验失败";
+              } @catch (NSException *ex) {
+                  [self log:@"✗ 捕获异常 %@：%@", ex.name ?: @"?", ex.reason ?: @""];
+                  return [NSString stringWithFormat:@"异常：%@", ex.reason ?: ex.name ?: @"未知"];
+              }
           }
 
           #pragma mark - 一键隐藏 ID
@@ -1638,6 +1678,7 @@ jobs:
 
               NSMutableArray<NSDictionary *> *paths = [NSMutableArray array];
               NSDate *t0 = [NSDate date];
+              L(@"inode sweep: 开始（max=%llu, budget=%.0fs）", maxInodes, seconds);
               unsigned long long tried = 0, resolved = 0, hidden = 0;
               char buf[PATH_MAX];
 
@@ -1657,9 +1698,14 @@ jobs:
               for (unsigned long long ino = 1; ino <= maxInodes; ino++) {
                   if (-[t0 timeIntervalSinceNow] > seconds) break;
                   tried++;
-                  if (FsGetPath(buf, sizeof(buf), fsid, ino) < 0) continue;
+                  buf[0] = 0;
+                  buf[sizeof(buf) - 1] = 0;
+                  long gpLen = FsGetPath(buf, sizeof(buf) - 1, fsid, ino);
+                  if (gpLen < 0 || buf[0] == 0) continue;
+                  buf[sizeof(buf) - 1] = 0;
                   resolved++;
-                  NSString *p = @(buf);
+                  size_t plen = strnlen(buf, sizeof(buf));
+                  NSString *p = plen ? [[NSString alloc] initWithBytes:buf length:plen encoding:NSUTF8StringEncoding] : nil;
                   if (!p) continue;
                   struct stat st;
                   BOOL accessible = (lstat(p.fileSystemRepresentation, &st) == 0);
@@ -1914,8 +1960,16 @@ jobs:
               // second caller until the immutable map is fully published.
               static dispatch_once_t once;
               dispatch_once(&once, ^{
+                  L(@"BuildInoMap: 开始（无缓存时做 inode sweep，约 5–10 秒）");
                   NSArray<NSDictionary *> *paths = SweepSnapshot();
-                  if (!paths.count) paths = hd_inode_sweep(1200000, 10)[@"paths"];
+                  if (!paths.count) {
+                      @try {
+                          paths = hd_inode_sweep(1200000, 10)[@"paths"];
+                      } @catch (NSException *ex) {
+                          L(@"BuildInoMap: sweep 异常 %@: %@", ex.name ?: @"?", ex.reason ?: @"");
+                          paths = nil;
+                      }
+                  }
                   NSMutableDictionary *m = [NSMutableDictionary dictionary];
                   for (NSDictionary *en in paths) {
                       NSString *p = en[@"path"];
@@ -1938,7 +1992,9 @@ jobs:
 
           NSDictionary *hd_fid_grant(NSString *path) {
               if (!gProxy) hd_connect();
+              L(@"fid_grant(%@): 进入，准备 inode 映射", path.lastPathComponent);
               NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+              L(@"fid_grant: inode 映射就绪（%lu 项），ino=%@", (unsigned long)map.count, map[path] ?: @"(未命中，将回退 lstat/walk)");
               NSNumber *ino = map[path];
               if (!ino) {
                   struct stat st;
