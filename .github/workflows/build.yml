@@ -355,7 +355,6 @@ jobs:
           + (NSString *)appGroupFromEntitlements;
           - (BOOL)worseQueryAcquire:(NSString *)path;
           - (NSString *)hintForWorseCode:(int64_t)code;
-          - (BOOL)systemGroupQueryAcquire:(NSString *)path;
           @end
 
           @implementation CleanEngine
@@ -429,84 +428,10 @@ jobs:
                   if ([self accessible:path writable:NO]) {
                       [self log:@"  （当前只有只读权限，继续尝试提权）"];
                   }
-                  if ([self systemGroupQueryAcquire:path]) return YES;
                   if ([self worseQueryAcquire:path]) return YES;
               }
 
               return [self accessible:path writable:YES];
-          }
-
-          #pragma mark - SystemGroup 直查（container_query class 13，参考 WQFiles 的思路）
-
-          - (BOOL)systemGroupQueryAcquire:(NSString *)path {
-              if (![path containsString:@"/systemgroup."]) return NO;
-              NSString *groupId = nil;
-              for (NSString *c in path.pathComponents) {
-                  if ([c hasPrefix:@"systemgroup."]) { groupId = c; break; }
-              }
-              if (!groupId.length) return NO;
-
-              void *image = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-              typedef void *(*create_fn)(void);
-              typedef void (*set_u64_fn)(void *, uint64_t);
-              typedef void (*set_obj_fn)(void *, xpc_object_t);
-              typedef void *(*get_fn)(void *);
-              typedef void (*free_fn)(void *);
-              typedef char *(*token_fn)(void *);
-              typedef int64_t (*consume_fn)(const char *);
-          #define SK_SYM(name) ((image ? dlsym(image, name) : NULL) ?: dlsym(RTLD_DEFAULT, name))
-              create_fn create = (create_fn)SK_SYM("container_query_create");
-              set_u64_fn set_class = (set_u64_fn)SK_SYM("container_query_set_class");
-              set_obj_fn set_ids = (set_obj_fn)SK_SYM("container_query_set_group_identifiers");
-              set_u64_fn set_flags = (set_u64_fn)SK_SYM("container_query_operation_set_flags");
-              set_u64_fn set_part = (set_u64_fn)SK_SYM("container_query_operation_set_part");
-              get_fn get_single = (get_fn)SK_SYM("container_query_get_single_result");
-              free_fn free_query = (free_fn)SK_SYM("container_query_free");
-              token_fn copy_token = (token_fn)SK_SYM("container_copy_sandbox_token");
-              consume_fn consume = (consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
-          #undef SK_SYM
-              if (!create || !set_class || !set_ids || !set_flags || !set_part || !get_single || !free_query || !copy_token || !consume) {
-                  if (image) dlclose(image);
-                  return NO;
-              }
-
-              uint64_t flagsList[] = {0x0000008100000000ULL, 0x000000A300000000ULL, 0x0000008000000000ULL, 0x0000000800000000ULL};
-              BOOL ok = NO;
-              BOOL sawReadOnly = NO;
-              for (int fi = 0; fi < 4 && !ok; fi++) {
-                  for (uint64_t part = 1; part <= 12 && !ok; part++) {
-                      void *q = create();
-                      if (!q) continue;
-                      set_class(q, 13);
-                      xpc_object_t ids = xpc_string_create(groupId.UTF8String);
-                      set_ids(q, ids);
-                      set_part(q, part);
-                      set_flags(q, flagsList[fi]);
-                      void *res = get_single(q);
-                      if (res) {
-                          char *tok = copy_token(res);
-                          if (tok) {
-                              int64_t h = consume(tok);
-                              free(tok);
-                              if (h > 0) {
-                                  if ([self accessible:path writable:YES]) {
-                                      [self log:@"  [sysgroup] ✓ class13 part=%llu flags=0x%llx handle=%lld，已取得读写权限：%@",
-                                       (unsigned long long)part, (unsigned long long)flagsList[fi], (long long)h, path];
-                                      ok = YES;
-                                  } else if ([self accessible:path writable:NO]) {
-                                      sawReadOnly = YES;
-                                  }
-                              }
-                          }
-                      }
-                      free_query(q);
-                  }
-              }
-              if (image) dlclose(image);
-              if (!ok) {
-                  [self log:@"  [sysgroup] class13 查询没有拿到 %@ 的可写 token%@", groupId, sawReadOnly ? @"（出现过只读 token）" : @""];
-              }
-              return ok;
           }
 
           #pragma mark - 回退：worse_query 容器符号链接（上一版已在 iOS 26 上验证可用）
