@@ -355,6 +355,7 @@ jobs:
           + (NSString *)appGroupFromEntitlements;
           - (BOOL)worseQueryAcquire:(NSString *)path;
           - (NSString *)hintForWorseCode:(int64_t)code;
+          - (BOOL)systemGroupQueryAcquire:(NSString *)path;
           @end
 
           @implementation CleanEngine
@@ -428,10 +429,84 @@ jobs:
                   if ([self accessible:path writable:NO]) {
                       [self log:@"  （当前只有只读权限，继续尝试提权）"];
                   }
+                  if ([self systemGroupQueryAcquire:path]) return YES;
                   if ([self worseQueryAcquire:path]) return YES;
               }
 
               return [self accessible:path writable:YES];
+          }
+
+          #pragma mark - SystemGroup 直查（container_query class 13，参考 WQFiles 的思路）
+
+          - (BOOL)systemGroupQueryAcquire:(NSString *)path {
+              if (![path containsString:@"/systemgroup."]) return NO;
+              NSString *groupId = nil;
+              for (NSString *c in path.pathComponents) {
+                  if ([c hasPrefix:@"systemgroup."]) { groupId = c; break; }
+              }
+              if (!groupId.length) return NO;
+
+              void *image = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
+              typedef void *(*create_fn)(void);
+              typedef void (*set_u64_fn)(void *, uint64_t);
+              typedef void (*set_obj_fn)(void *, xpc_object_t);
+              typedef void *(*get_fn)(void *);
+              typedef void (*free_fn)(void *);
+              typedef char *(*token_fn)(void *);
+              typedef int64_t (*consume_fn)(const char *);
+          #define SK_SYM(name) ((image ? dlsym(image, name) : NULL) ?: dlsym(RTLD_DEFAULT, name))
+              create_fn create = (create_fn)SK_SYM("container_query_create");
+              set_u64_fn set_class = (set_u64_fn)SK_SYM("container_query_set_class");
+              set_obj_fn set_ids = (set_obj_fn)SK_SYM("container_query_set_group_identifiers");
+              set_u64_fn set_flags = (set_u64_fn)SK_SYM("container_query_operation_set_flags");
+              set_u64_fn set_part = (set_u64_fn)SK_SYM("container_query_operation_set_part");
+              get_fn get_single = (get_fn)SK_SYM("container_query_get_single_result");
+              free_fn free_query = (free_fn)SK_SYM("container_query_free");
+              token_fn copy_token = (token_fn)SK_SYM("container_copy_sandbox_token");
+              consume_fn consume = (consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
+          #undef SK_SYM
+              if (!create || !set_class || !set_ids || !set_flags || !set_part || !get_single || !free_query || !copy_token || !consume) {
+                  if (image) dlclose(image);
+                  return NO;
+              }
+
+              uint64_t flagsList[] = {0x0000008100000000ULL, 0x000000A300000000ULL, 0x0000008000000000ULL, 0x0000000800000000ULL};
+              BOOL ok = NO;
+              BOOL sawReadOnly = NO;
+              for (int fi = 0; fi < 4 && !ok; fi++) {
+                  for (uint64_t part = 1; part <= 12 && !ok; part++) {
+                      void *q = create();
+                      if (!q) continue;
+                      set_class(q, 13);
+                      xpc_object_t ids = xpc_string_create(groupId.UTF8String);
+                      set_ids(q, ids);
+                      set_part(q, part);
+                      set_flags(q, flagsList[fi]);
+                      void *res = get_single(q);
+                      if (res) {
+                          char *tok = copy_token(res);
+                          if (tok) {
+                              int64_t h = consume(tok);
+                              free(tok);
+                              if (h > 0) {
+                                  if ([self accessible:path writable:YES]) {
+                                      [self log:@"  [sysgroup] ✓ class13 part=%llu flags=0x%llx handle=%lld，已取得读写权限：%@",
+                                       (unsigned long long)part, (unsigned long long)flagsList[fi], (long long)h, path];
+                                      ok = YES;
+                                  } else if ([self accessible:path writable:NO]) {
+                                      sawReadOnly = YES;
+                                  }
+                              }
+                          }
+                      }
+                      free_query(q);
+                  }
+              }
+              if (image) dlclose(image);
+              if (!ok) {
+                  [self log:@"  [sysgroup] class13 查询没有拿到 %@ 的可写 token%@", groupId, sawReadOnly ? @"（出现过只读 token）" : @""];
+              }
+              return ok;
           }
 
           #pragma mark - 回退：worse_query 容器符号链接（上一版已在 iOS 26 上验证可用）
@@ -747,6 +822,11 @@ jobs:
           NSDictionary *hd_read(NSString *path, unsigned long long offset, unsigned long long maxBytes);
 
           NSDictionary *hd_identity(void);
+
+          /// 用户通过文件选择器挑选的载体文件夹书签（On My iPhone / iCloud Drive）
+          NSData *hd_saved_carrier_bookmark(void);
+          void hd_set_carrier_bookmark(NSData *bookmark);
+          void hd_clear_carrier_bookmark(void);
 
           NSDictionary *hd_fid_grant(NSString *path);     // LocalStorage route, fid=<inode>
           NSDictionary *hd_photos_grant(NSString *path);  // PhotosFileProvider route, relative traversal
@@ -1631,55 +1711,150 @@ jobs:
 
           /// A carrier bookmark plus the two identifier components we must reuse verbatim: the
           /// prefix (ignored by the daemon but structurally required) and a REAL domain UUID.
-          static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) {
-              static NSData *bm; static NSString *blob, *dom; static NSString *mode;
+          // ---- 载体书签：hotd0g Local Setup（参考 WQFiles / MiX Files 的做法）----
+          static NSLock *CarrierLock(void) {
+              static NSLock *l;
               static dispatch_once_t once;
-              dispatch_once(&once, ^{
-                  hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+              dispatch_once(&once, ^{ l = [NSLock new]; });
+              return l;
+          }
 
-                  // 1) 优先使用 iCloud Drive 的真实书签（含真实的 FileProvider 标识）
-                  NSArray<NSString *> *candidates = @[
-                      @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs",
-                  ];
-                  for (NSString *p in candidates) {
-                      struct stat st;
-                      BOOL exists = (lstat(p.fileSystemRepresentation, &st) == 0);
-                      NSString *e = nil;
-                      NSData *b = exists ? BookmarkFor(p, &e) : nil;
-                      NSData *rec = b ? BMRecordFor(b, 0x2070, NULL) : nil;
-                      NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
-                      NSArray *parts = [fpid componentsSeparatedByString:@"/"];
-                      L(@"FPCarrier: %@ exists=%d bm=%luB fpid=%@ err=%@", p.lastPathComponent, exists,
-                        (unsigned long)b.length, fpid ?: @"(none)", e ?: @"-");
-                      if (parts.count >= 4) {
-                          bm = b; blob = parts[1]; dom = parts[3]; mode = @"icloud";
-                          break;
+          static NSString *CarrierBookmarkPath(void) {
+              NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+              return docs.length ? [docs stringByAppendingPathComponent:@"hotd0g_carrier.bookmark"] : nil;
+          }
+
+          static NSData *gCarrierBM;
+          static NSString *gCarrierBlob, *gCarrierDom, *gCarrierMode;
+
+          NSData *hd_saved_carrier_bookmark(void) {
+              NSString *p = CarrierBookmarkPath();
+              return p ? [NSData dataWithContentsOfFile:p] : nil;
+          }
+
+          void hd_set_carrier_bookmark(NSData *bookmark) {
+              NSString *p = CarrierBookmarkPath();
+              if (!p) return;
+              if (bookmark.length) [bookmark writeToFile:p atomically:YES];
+              else [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+              L(@"hotd0g carrier bookmark saved (%lu bytes)", (unsigned long)bookmark.length);
+              [CarrierLock() lock];
+              gCarrierBM = nil; gCarrierBlob = nil; gCarrierDom = nil; gCarrierMode = nil;
+              [CarrierLock() unlock];
+          }
+
+          void hd_clear_carrier_bookmark(void) {
+              hd_set_carrier_bookmark(nil);
+          }
+
+          static BOOL CarrierParse(NSData *b, NSString **outBlob, NSString **outDom) {
+              if (!b.length) return NO;
+              NSData *rec = BMRecordFor(b, 0x2070, NULL);
+              NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+              NSArray *parts = [fpid componentsSeparatedByString:@"/"];
+              if (parts.count >= 4) {
+                  if (outBlob) *outBlob = parts[1];
+                  if (outDom) *outDom = parts[3];
+                  return YES;
+              }
+              return NO;
+          }
+
+          static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) {
+              [CarrierLock() lock];
+              if (!gCarrierBM) {
+                  // 0) 用户通过「选择载体文件夹」挑的 On My iPhone / iCloud Drive 文件夹书签（真正的 FileProvider 标识）
+                  NSData *saved = hd_saved_carrier_bookmark();
+                  if (saved.length) {
+                      NSString *blob = nil, *dom = nil;
+                      if (CarrierParse(saved, &blob, &dom)) {
+                          gCarrierBM = saved; gCarrierBlob = blob; gCarrierDom = dom; gCarrierMode = @"user";
+                      } else {
+                          L(@"FPCarrier: 已保存的载体书签没有 FileProvider 标识，忽略");
                       }
+                  }
+
+                  // 1) iCloud Drive 的真实书签
+                  if (!gCarrierBM) {
+                      hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+                      NSArray<NSString *> *candidates = @[
+                          @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs",
+                      ];
+                      for (NSString *p in candidates) {
+                          struct stat st;
+                          BOOL exists = (lstat(p.fileSystemRepresentation, &st) == 0);
+                          NSString *e = nil;
+                          NSData *b = exists ? BookmarkFor(p, &e) : nil;
+                          NSData *rec = b ? BMRecordFor(b, 0x2070, NULL) : nil;
+                          NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
+                          NSArray *parts = [fpid componentsSeparatedByString:@"/"];
+                          L(@"FPCarrier: %@ exists=%d bm=%luB fpid=%@ err=%@", p.lastPathComponent, exists,
+                            (unsigned long)b.length, fpid ?: @"(none)", e ?: @"-");
+                          if (parts.count >= 4) {
+                              gCarrierBM = b; gCarrierBlob = parts[1]; gCarrierDom = parts[3]; gCarrierMode = @"icloud";
+                              break;
+                          }
+                      }
+                  }
+
+                  // 1b) 自动探测其它 FileProvider 载体：Mobile Documents 子项 / 自己的 Documents /
+                  //     App Group 容器里的 File Provider Storage（"On My iPhone" 的底层存储）
+                  if (!gCarrierBM) {
+                      NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                      NSMutableArray<NSString *> *more = [NSMutableArray array];
+                      NSArray *md = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/private/var/mobile/Library/Mobile Documents" error:NULL];
+                      for (NSString *n in md) {
+                          if ([n hasPrefix:@"."]) continue;
+                          [more addObject:[@"/private/var/mobile/Library/Mobile Documents" stringByAppendingPathComponent:n]];
+                      }
+                      if (docsDir.length) [more addObject:docsDir];
+                      hd_grant(@"/private/var/mobile/Containers/Shared/AppGroup");
+                      NSArray *gs = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/private/var/mobile/Containers/Shared/AppGroup" error:NULL];
+                      for (NSString *g in gs) {
+                          if ([g hasPrefix:@"."]) continue;
+                          NSString *base = [@"/private/var/mobile/Containers/Shared/AppGroup" stringByAppendingPathComponent:g];
+                          [more addObject:[base stringByAppendingPathComponent:@"File Provider Storage"]];
+                          [more addObject:base];
+                      }
+                      L(@"FPCarrier: 自动探测 %lu 个候选路径", (unsigned long)more.count);
+                      for (NSString *cand in more) {
+                          struct stat st;
+                          if (lstat(cand.fileSystemRepresentation, &st) != 0) continue;
+                          NSData *b = BookmarkFor(cand, NULL);
+                          NSString *blob = nil, *dom = nil;
+                          if (CarrierParse(b, &blob, &dom)) {
+                              gCarrierBM = b; gCarrierBlob = blob; gCarrierDom = dom; gCarrierMode = @"auto";
+                              L(@"FPCarrier: 自动发现载体 %@", cand);
+                              break;
+                          }
+                      }
+                      if (!gCarrierBM) L(@"FPCarrier: 自动探测未找到带 FileProvider 标识的书签");
                   }
 
                   // 2) 没有 iCloud Drive（目录为空 / 不存在）时退化为合成载体：
                   //    任意可 stat 路径的书签当模板，0x2070 记录由调用方注入伪造的 fp: 标识。
-                  //    siriactionsd 不校验 blob，所以 blob 用 44 字符占位即可。
-                  if (!bm) {
+                  if (!gCarrierBM) {
                       NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-                      NSData *t = docs.length ? BookmarkFor(docs, NULL) : nil;
-                      if (t.length) {
-                          bm = t;
-                          blob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-                          dom = @"";
-                          mode = @"synthetic";
+                      NSData *b = docs.length ? BookmarkFor(docs, NULL) : nil;
+                      if (b.length) {
+                          gCarrierBM = b;
+                          gCarrierBlob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                          gCarrierDom = @"";
+                          gCarrierMode = @"synthetic";
                       }
                   }
-                  L(@"FPCarrier ready: mode=%@ bm=%luB blob=%@ dom=%@", mode ?: @"none",
-                    (unsigned long)bm.length, blob ?: @"-", dom ?: @"-");
-              });
+                  L(@"FPCarrier ready: mode=%@ bm=%luB blob=%@ dom=%@", gCarrierMode ?: @"none",
+                    (unsigned long)gCarrierBM.length, gCarrierBlob ?: @"-", gCarrierDom ?: @"-");
+              }
+              NSData *bm = gCarrierBM;
+              NSString *blob = gCarrierBlob, *dom = gCarrierDom;
+              [CarrierLock() unlock];
               if (!bm) return NO;
               if (outBM) *outBM = bm;
               if (outBlob) *outBlob = blob;
               if (outDomain) *outDomain = dom;
               return YES;
           }
-
 
           static NSDictionary *ProbeProviderDomainTimeout(NSString *prov, NSString *domOverride,
                                                           NSString *item, NSTimeInterval timeout) {
